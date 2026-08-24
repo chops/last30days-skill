@@ -79,6 +79,27 @@ class NormalizeV3Tests(unittest.TestCase):
         self.assertEqual(45, top[1]["score"])
         self.assertEqual(7, top[2]["score"])
 
+    def test_youtube_transcript_snippet_is_preserved_in_metadata(self):
+        transcript = " ".join(["answer engine optimization"] * 120)
+        items = [
+            {
+                "video_id": "vid-transcript",
+                "title": "AEO transcript walkthrough",
+                "url": "https://youtube.com/watch?v=vid-transcript",
+                "channel_name": "Example",
+                "date": "2026-03-01",
+                "engagement": {"views": 10000, "likes": 500, "comments": 30},
+                "transcript_snippet": transcript,
+            }
+        ]
+
+        normalized = normalize.normalize_source_items(
+            "youtube", items, "2026-02-15", "2026-03-17",
+        )
+
+        self.assertEqual(1, len(normalized))
+        self.assertEqual(transcript, normalized[0].metadata["transcript_snippet"])
+
     def test_instagram_comment_like_count_maps_to_score(self):
         """U2: IG comments use comment_like_count as the vote; normalize must
         carry it into the shared `score` field so it participates in ranking."""

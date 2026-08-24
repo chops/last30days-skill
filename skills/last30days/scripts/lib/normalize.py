@@ -407,6 +407,8 @@ def _normalize_youtube(
     title = str(item.get("title") or "").strip()
     highlights = item.get("transcript_highlights") or []
     metadata: dict[str, Any] = {}
+    if transcript:
+        metadata["transcript_snippet"] = transcript
     if highlights:
         metadata["transcript_highlights"] = highlights
     if item.get("captions_disabled"):

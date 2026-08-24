@@ -639,7 +639,9 @@ def candidate_primary_item(candidate: Candidate) -> SourceItem | None:
     return candidate.source_items[0]
 
 
-AGENT_EXPORT_SCHEMA_VERSION = "1.2"
+AGENT_EXPORT_SCHEMA_VERSION = "1.3"
+_AGENT_TRANSCRIPT_SNIPPET_WORDS = 100
+_AGENT_TRANSCRIPT_SNIPPET_CHARS = 500
 
 
 def without_sources(report: Report, excluded_sources: set[str]) -> Report:
@@ -748,6 +750,43 @@ def _agent_summary(candidate: Candidate) -> str:
         or candidate.explanation
         or (primary.body if primary else "")
     )
+
+
+def _bounded_words(text: str, *, word_limit: int, char_limit: int) -> str:
+    words: list[str] = []
+    total_chars = 0
+    for word in " ".join(text.split()).split():
+        separator_chars = 1 if words else 0
+        next_chars = total_chars + separator_chars + len(word)
+        if len(words) >= word_limit or next_chars > char_limit:
+            break
+        words.append(word)
+        total_chars = next_chars
+    return " ".join(words)
+
+
+def _agent_transcript_snippet(candidate: Candidate) -> str | None:
+    if candidate.source.lower() != "youtube":
+        return None
+
+    primary = candidate_primary_item(candidate)
+    transcript = ""
+    if primary:
+        transcript = str(
+            primary.metadata.get("transcript_snippet")
+            or primary.snippet
+            or primary.body
+            or ""
+        )
+    if not transcript:
+        transcript = str(candidate.metadata.get("transcript_snippet") or "")
+
+    snippet = _bounded_words(
+        transcript,
+        word_limit=_AGENT_TRANSCRIPT_SNIPPET_WORDS,
+        char_limit=_AGENT_TRANSCRIPT_SNIPPET_CHARS,
+    )
+    return snippet or None
 
 
 def _agent_engagement(candidate: Candidate) -> dict[str, float | int]:
@@ -865,6 +904,7 @@ def to_agent_export(
                     "url": candidate.url,
                     "published_at": primary.published_at if primary else None,
                     "summary": _agent_summary(candidate),
+                    "transcript_snippet": _agent_transcript_snippet(candidate),
                     "engagement": _agent_engagement(candidate),
                     "relevance_score": round(
                         max(0.0, min(1.0, candidate.final_score / 100.0)),

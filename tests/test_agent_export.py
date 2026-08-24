@@ -162,10 +162,59 @@ def _report() -> schema.Report:
     )
 
 
-def test_agent_export_matches_v1_2_golden_contract():
+def test_agent_export_matches_v1_3_golden_contract():
     expected = json.loads(GOLDEN.read_text(encoding="utf-8"))
 
     assert schema.to_agent_export(_report()) == expected
+
+
+def test_agent_export_includes_bounded_youtube_transcript_snippet():
+    report = _report()
+    transcript = " ".join(["word"] * 120)
+    item = schema.SourceItem(
+        item_id="youtube-1",
+        source="youtube",
+        title="Transcript-backed YouTube analysis",
+        body="Video description text.",
+        url="https://www.youtube.com/watch?v=abc123",
+        published_at="2026-07-08",
+        snippet="Fallback transcript text.",
+        engagement={"views": 50_000, "likes": 1_200},
+        metadata={"transcript_snippet": transcript},
+    )
+    report.ranked_candidates.append(
+        schema.Candidate(
+            candidate_id="candidate-youtube",
+            item_id=item.item_id,
+            source="youtube",
+            title=item.title,
+            url=item.url,
+            snippet="Concise video summary.",
+            subquery_labels=["video"],
+            native_ranks={"video:youtube": 1},
+            local_relevance=0.9,
+            freshness=90,
+            engagement=20,
+            source_quality=0.6,
+            rrf_score=0.02,
+            final_score=88,
+            source_items=[item],
+        )
+    )
+    report.items_by_source["youtube"] = [item]
+    report.source_status["youtube"] = schema.SourceOutcome(
+        source="youtube",
+        state=health.OK,
+        items_returned=1,
+    )
+
+    exported = schema.to_agent_export(report)
+    result = exported["results"][-1]
+
+    assert exported["schema_version"] == "1.3"
+    assert result["summary"] == "Concise video summary."
+    assert result["transcript_snippet"] == " ".join(["word"] * 100)
+    assert len(result["transcript_snippet"]) <= 500
 
 
 def test_agent_export_maps_per_run_source_outcomes_to_states():

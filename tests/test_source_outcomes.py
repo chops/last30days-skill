@@ -252,7 +252,7 @@ def test_jobs_expected_probe_misses_do_not_degrade_final_result(mock_urlopen):
         (
             "grounding",
             {"reason": "keyless-search-unavailable"},
-            schema.UNREACHABLE,
+            schema.NO_RESULTS,
         ),
     ],
 )

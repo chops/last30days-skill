@@ -3369,8 +3369,8 @@ def _legacy_artifact_outcome(
         and artifact.get("reason") == "keyless-search-unavailable"
     ):
         return _outcome_artifact(
-            schema.UNREACHABLE,
-            "Keyless web search unavailable",
+            schema.NO_RESULTS,
+            "Keyless web search returned no results",
         )["_source_outcome"]
     return None
 

@@ -538,13 +538,13 @@ class TestTranscriptCandidateSortKey(unittest.TestCase):
 class TestSearchAndTranscribe(unittest.TestCase):
     """Tests for search_and_transcribe() end-to-end flow."""
 
-    def _make_item(self, video_id, views):
+    def _make_item(self, video_id, views, date="2026-03-15"):
         return {
             "video_id": video_id,
             "title": f"Video {video_id}",
             "url": f"https://www.youtube.com/watch?v={video_id}",
             "channel_name": "TestChannel",
-            "date": "2026-03-15",
+            "date": date,
             "engagement": {"views": views, "likes": 10, "comments": 5},
             "relevance": 0.8,
             "why_relevant": "test",
@@ -605,6 +605,53 @@ class TestSearchAndTranscribe(unittest.TestCase):
             result = youtube_yt.search_and_transcribe("nothing", "2026-03-01", "2026-03-31")
 
         ft_mock.assert_not_called()
+
+    def test_strict_window_drops_old_videos_before_fetching_transcripts(self):
+        items = [
+            self._make_item("old1", 10_000, "2026-02-10"),
+            self._make_item("undated", 9_000, ""),
+        ]
+
+        with mock.patch.object(youtube_yt, "search_youtube", return_value={"items": items}), \
+             mock.patch.object(youtube_yt, "fetch_transcripts_parallel") as ft_mock:
+            result = youtube_yt.search_and_transcribe(
+                "test",
+                "2026-03-01",
+                "2026-03-31",
+                strict_window=True,
+            )
+
+        self.assertEqual([], result["items"])
+        ft_mock.assert_not_called()
+
+    def test_soft_window_keeps_old_videos_by_default(self):
+        items = [self._make_item("old1", 10_000, "2026-02-10")]
+
+        with mock.patch.object(youtube_yt, "search_youtube", return_value={"items": items}), \
+             mock.patch.object(youtube_yt, "fetch_transcripts_parallel", return_value={"old1": "transcript"}) as ft_mock:
+            result = youtube_yt.search_and_transcribe(
+                "test",
+                "2026-03-01",
+                "2026-03-31",
+            )
+
+        self.assertEqual(["old1"], [item["video_id"] for item in result["items"]])
+        ft_mock.assert_called_once()
+
+    def test_max_transcript_candidates_caps_attempts(self):
+        items = [self._make_item(f"vid{i}", 10_000 - i) for i in range(6)]
+
+        with mock.patch.object(youtube_yt, "search_youtube", return_value={"items": items}), \
+             mock.patch.object(youtube_yt, "fetch_transcripts_parallel", return_value={}) as ft_mock:
+            youtube_yt.search_and_transcribe(
+                "test",
+                "2026-03-01",
+                "2026-03-31",
+                depth="deep",
+                max_transcript_candidates=3,
+            )
+
+        self.assertEqual(3, len(ft_mock.call_args[0][0]))
 
 
 class TestTranscriptFetchStats(unittest.TestCase):

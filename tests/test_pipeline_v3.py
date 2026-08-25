@@ -270,6 +270,16 @@ class TestSourceFetchCap(unittest.TestCase):
         self.assertIn("jobs", pipeline.MAX_SOURCE_FETCHES)
         self.assertEqual(pipeline.MAX_SOURCE_FETCHES["jobs"], 1)
 
+    def test_youtube_capped_and_not_raised_by_generic_override(self):
+        self.assertEqual(1, pipeline._source_fetch_cap("youtube", {}))
+        self.assertEqual(
+            1,
+            pipeline._source_fetch_cap(
+                "youtube",
+                {"_max_source_fetches": 10},
+            ),
+        )
+
     def test_perplexity_paid_call_cap_cannot_be_raised_by_generic_override(self):
         self.assertEqual(
             1,

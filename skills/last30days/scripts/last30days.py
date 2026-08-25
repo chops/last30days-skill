@@ -798,6 +798,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Override the per-source fetch cap (MAX_SOURCE_FETCHES, default x=2) that limits how many "
                              "subqueries actually fetch a capped source. Raise it so every X subquery in a multi-angle "
                              "--plan runs instead of just the first two. See issue #716.")
+    parser.add_argument("--youtube-strict-window", action="store_true",
+                        help="Drop out-of-window YouTube candidates before fetching transcripts.")
+    parser.add_argument("--youtube-max-transcript-candidates", dest="youtube_max_transcript_candidates", type=int,
+                        help="Hard cap for YouTube transcript attempts after search and date filtering.")
     parser.add_argument("--auto-resolve", action="store_true",
                         help="Use web search to discover subreddits/handles before planning (for platforms without WebSearch)")
     parser.add_argument("--github-user", help="GitHub username for person-mode search (e.g., steipete)")
@@ -3386,6 +3390,10 @@ def _main(
         config["_max_per_source"] = args.max_per_source
     if args.max_source_fetches is not None:
         config["_max_source_fetches"] = args.max_source_fetches
+    if args.youtube_strict_window:
+        config["_youtube_strict_window"] = True
+    if args.youtube_max_transcript_candidates is not None:
+        config["_youtube_max_transcript_candidates"] = args.youtube_max_transcript_candidates
     try:
         x_related = [h.strip() for h in args.x_related.split(",") if h.strip()] if args.x_related else None
         subreddits = [s.strip().removeprefix("r/") for s in args.subreddits.split(",") if s.strip()] if args.subreddits else None

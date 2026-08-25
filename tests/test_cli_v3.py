@@ -422,6 +422,23 @@ class CliV3Tests(unittest.TestCase):
         self.assertIsNone(args.max_results)
         self.assertIsNone(args.max_per_source)
         self.assertIsNone(args.max_source_fetches)
+        self.assertFalse(args.youtube_strict_window)
+        self.assertIsNone(args.youtube_max_transcript_candidates)
+
+    def test_build_parser_accepts_youtube_transcript_controls(self):
+        parser = cli.build_parser()
+        args, extra = parser.parse_known_args(
+            [
+                "--youtube-strict-window",
+                "--youtube-max-transcript-candidates",
+                "5",
+                "answer engine optimization",
+            ]
+        )
+        self.assertTrue(args.youtube_strict_window)
+        self.assertEqual(5, args.youtube_max_transcript_candidates)
+        self.assertEqual(["answer engine optimization"], args.topic)
+        self.assertEqual([], extra)
 
     def test_research_unknown_flag_fails_before_config_load(self):
         with mock.patch.object(

@@ -105,9 +105,11 @@ SEARCH_ALIAS = {
 # amazon is capped at 1 for the same reason as trustpilot: the model supplies
 # one product keyword for the run, so every subquery would issue the identical
 # product search. Extra streams would be pure redundancy at one credit each.
+# YouTube also uses the raw topic rather than per-subquery search strings, so
+# extra streams repeat the same searches and transcript fetches.
 MAX_SOURCE_FETCHES: dict[str, int] = {
     "x": 2, "jobs": 1, "linkedin": 1, "stocktwits": 1, "trustpilot": 1, "amazon": 1,
-    "telegram": 1,
+    "telegram": 1, "youtube": 1,
 }
 
 _FAILURE_SPECIFICITY = {
@@ -148,6 +150,8 @@ def _source_fetch_cap(source: str, config: dict[str, Any]) -> int | None:
     override = config.get("_max_source_fetches")
     if source == "perplexity":
         return 1 if override is None else min(1, int(override))
+    if source == "youtube":
+        return MAX_SOURCE_FETCHES["youtube"]
     cap = MAX_SOURCE_FETCHES.get(source)
     if cap is not None and override is not None:
         return int(override)
@@ -4506,7 +4510,13 @@ def _retrieve_stream_impl(
         if which("yt-dlp"):
             try:
                 result = youtube_yt.search_and_transcribe(
-                    yt_query, from_date, to_date, depth=depth, token=sc_token,
+                    yt_query,
+                    from_date,
+                    to_date,
+                    depth=depth,
+                    token=sc_token,
+                    strict_window=bool(config.get("_youtube_strict_window")),
+                    max_transcript_candidates=config.get("_youtube_max_transcript_candidates"),
                 )
                 if result.get("error"):
                     youtube_failure = str(result["error"])
@@ -4517,7 +4527,13 @@ def _retrieve_stream_impl(
         if (result is None or not result.get("items")) and sc_token:
             try:
                 result = youtube_yt.search_youtube_sc(
-                    yt_query, from_date, to_date, depth=depth, token=sc_token,
+                    yt_query,
+                    from_date,
+                    to_date,
+                    depth=depth,
+                    token=sc_token,
+                    strict_window=bool(config.get("_youtube_strict_window")),
+                    max_transcript_candidates=config.get("_youtube_max_transcript_candidates"),
                 )
                 if result.get("error"):
                     youtube_failure = str(result["error"])

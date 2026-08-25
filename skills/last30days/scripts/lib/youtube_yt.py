@@ -1129,6 +1129,19 @@ def _transcript_candidate_sort_key(item: dict) -> tuple:
     return (views, recency)
 
 
+def _is_in_date_window(item: Dict[str, Any], from_date: str, to_date: str) -> bool:
+    date = str(item.get("date") or "")
+    return bool(date) and from_date <= date <= to_date
+
+
+def _strict_window_filter(
+    items: List[Dict[str, Any]],
+    from_date: str,
+    to_date: str,
+) -> List[Dict[str, Any]]:
+    return [item for item in items if _is_in_date_window(item, from_date, to_date)]
+
+
 def _prefer_search_error(current: Optional[str], new: str) -> str:
     """Keep the most actionable search failure across multi-query merges."""
     if current is None:
@@ -1151,6 +1164,8 @@ def search_and_transcribe(
     to_date: str,
     depth: str = "default",
     token: Optional[str] = None,
+    strict_window: bool = False,
+    max_transcript_candidates: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Full YouTube search: find videos, then fetch transcripts for top results.
 
@@ -1164,6 +1179,9 @@ def search_and_transcribe(
         depth: 'quick', 'default', or 'deep'
         token: Optional ScrapeCreators key for the per-video transcript
             fallback (threaded to fetch_transcripts_parallel).
+        strict_window: When true, drop videos outside [from_date, to_date]
+            before fetching transcripts.
+        max_transcript_candidates: Optional hard cap on transcript attempts.
 
     Returns:
         Dict with 'items' list. Each item has a 'transcript_snippet' field.
@@ -1187,6 +1205,14 @@ def search_and_transcribe(
     # Sort merged results by views descending
     items.sort(key=lambda x: x.get("engagement", {}).get("views") or 0, reverse=True)
 
+    if strict_window and items:
+        original_count = len(items)
+        items = _strict_window_filter(items, from_date, to_date)
+        _log(
+            f"Strict YouTube window kept {len(items)}/{original_count} videos "
+            f"between {from_date} and {to_date}"
+        )
+
     if not items:
         return {"items": [], **({"error": search_error} if search_error else {})}
 
@@ -1202,6 +1228,8 @@ def search_and_transcribe(
     captions_disabled_ids: Set[str] = set()
     if transcript_limit > 0:
         attempt_count = min(len(items), transcript_limit * 3)
+        if max_transcript_candidates is not None:
+            attempt_count = min(attempt_count, max(0, int(max_transcript_candidates)))
         transcript_candidates = sorted(
             items, key=_transcript_candidate_sort_key, reverse=True,
         )
@@ -1482,6 +1510,8 @@ def search_youtube_sc(
     to_date: str,
     depth: str = "default",
     token: str = None,
+    strict_window: bool = False,
+    max_transcript_candidates: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Search YouTube via ScrapeCreators API (fallback when yt-dlp is unavailable).
 
@@ -1494,6 +1524,9 @@ def search_youtube_sc(
         to_date: End date (YYYY-MM-DD)
         depth: 'quick', 'default', or 'deep'
         token: ScrapeCreators API key
+        strict_window: When true, drop videos outside [from_date, to_date]
+            before fetching transcripts.
+        max_transcript_candidates: Optional hard cap on transcript attempts.
 
     Returns:
         Dict with 'items' list of video metadata dicts.
@@ -1563,15 +1596,25 @@ def search_youtube_sc(
     # Sort by views
     items.sort(key=lambda x: x["engagement"]["views"], reverse=True)
 
+    if strict_window and items:
+        original_count = len(items)
+        items = _strict_window_filter(items, from_date, to_date)
+        _log(
+            f"Strict YouTube window kept {len(items)}/{original_count} SC videos "
+            f"between {from_date} and {to_date}"
+        )
+
     # Step 2: Fetch transcripts for top videos
     transcript_limit = TRANSCRIPT_LIMITS.get(depth, TRANSCRIPT_LIMITS["default"])
     if transcript_limit > 0 and items:
         attempt_count = min(len(items), transcript_limit * 3)
+        if max_transcript_candidates is not None:
+            attempt_count = min(attempt_count, max(0, int(max_transcript_candidates)))
         # Same in-window-first ordering as search_and_transcribe(): don't let
         # an out-of-window back-catalog (kept by the soft date filter above)
         # consume the transcript budget of videos the freshness scorer keeps.
-        in_window = [i for i in items if i.get("date") and i["date"] >= from_date]
-        out_of_window = [i for i in items if not (i.get("date") and i["date"] >= from_date)]
+        in_window = [i for i in items if _is_in_date_window(i, from_date, to_date)]
+        out_of_window = [i for i in items if not _is_in_date_window(i, from_date, to_date)]
         _log(f"Fetching SC transcripts for up to {attempt_count} videos (target: {transcript_limit})")
         for item in (in_window + out_of_window)[:attempt_count]:
             vid = item["video_id"]

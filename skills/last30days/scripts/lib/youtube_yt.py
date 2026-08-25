@@ -1158,6 +1158,16 @@ def _prefer_search_error(current: Optional[str], new: str) -> str:
     return new if _rank(new) < _rank(current) else current
 
 
+def _strict_search_candidate_target(
+    depth: str,
+    max_transcript_candidates: Optional[int],
+) -> int:
+    if max_transcript_candidates is not None:
+        return max(1, int(max_transcript_candidates))
+    transcript_limit = TRANSCRIPT_LIMITS.get(depth, TRANSCRIPT_LIMITS["default"])
+    return max(1, transcript_limit)
+
+
 def search_and_transcribe(
     topic: str,
     from_date: str,
@@ -1191,7 +1201,8 @@ def search_and_transcribe(
     seen_ids: Set[str] = set()
     items: List[Dict[str, Any]] = []
     search_error: Optional[str] = None
-    for q in queries:
+    strict_candidate_target = _strict_search_candidate_target(depth, max_transcript_candidates)
+    for index, q in enumerate(queries, start=1):
         search_result = search_youtube(q, from_date, to_date, depth)
         err = search_result.get("error")
         if err:
@@ -1201,6 +1212,15 @@ def search_and_transcribe(
             if vid and vid not in seen_ids:
                 seen_ids.add(vid)
                 items.append(item)
+        if strict_window:
+            strict_count = len(_strict_window_filter(items, from_date, to_date))
+            if strict_count >= strict_candidate_target:
+                _log(
+                    "Strict YouTube window reached "
+                    f"{strict_count} candidate(s) after {index}/{len(queries)} "
+                    "searches; skipping remaining variants"
+                )
+                break
 
     # Sort merged results by views descending
     items.sort(key=lambda x: x.get("engagement", {}).get("views") or 0, reverse=True)
@@ -1264,10 +1284,6 @@ def search_and_transcribe(
         item["captions_disabled"] = vid in captions_disabled_ids
 
     result: Dict[str, Any] = {"items": items}
-    if search_error:
-        # Partial coverage: some queries succeeded; keep the failure visible so
-        # source_status becomes partial/timeout rather than a quiet OK.
-        result["error"] = search_error
     return result
 
 

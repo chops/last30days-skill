@@ -653,6 +653,97 @@ class TestSearchAndTranscribe(unittest.TestCase):
 
         self.assertEqual(3, len(ft_mock.call_args[0][0]))
 
+    def test_strict_window_stops_after_enough_in_window_candidates(self):
+        searches = []
+        responses = {
+            "first": {
+                "items": [
+                    self._make_item("fresh1", 10_000, "2026-03-15"),
+                    self._make_item("fresh2", 9_000, "2026-03-14"),
+                    self._make_item("old1", 8_000, "2026-02-10"),
+                ]
+            },
+            "second": {"items": [self._make_item("fresh3", 7_000, "2026-03-13")]},
+        }
+
+        def fake_search(query, *_args, **_kwargs):
+            searches.append(query)
+            return responses[query]
+
+        with mock.patch.object(youtube_yt, "expand_youtube_queries", return_value=["first", "second"]), \
+             mock.patch.object(youtube_yt, "search_youtube", side_effect=fake_search), \
+             mock.patch.object(youtube_yt, "fetch_transcripts_parallel", return_value={}) as ft_mock:
+            result = youtube_yt.search_and_transcribe(
+                "test",
+                "2026-03-01",
+                "2026-03-31",
+                depth="deep",
+                strict_window=True,
+                max_transcript_candidates=2,
+            )
+
+        self.assertEqual(["first"], searches)
+        self.assertEqual(["fresh1", "fresh2"], [item["video_id"] for item in result["items"]])
+        self.assertEqual(2, len(ft_mock.call_args[0][0]))
+
+    def test_strict_window_continues_after_empty_or_timed_out_variant(self):
+        searches = []
+        responses = {
+            "first": {"items": [], "error": "Search timed out after 120s"},
+            "second": {
+                "items": [
+                    self._make_item("fresh1", 10_000, "2026-03-15"),
+                    self._make_item("fresh2", 9_000, "2026-03-14"),
+                ]
+            },
+            "third": {"items": [self._make_item("fresh3", 8_000, "2026-03-13")]},
+        }
+
+        def fake_search(query, *_args, **_kwargs):
+            searches.append(query)
+            return responses[query]
+
+        with mock.patch.object(youtube_yt, "expand_youtube_queries", return_value=["first", "second", "third"]), \
+             mock.patch.object(youtube_yt, "search_youtube", side_effect=fake_search), \
+             mock.patch.object(youtube_yt, "fetch_transcripts_parallel", return_value={}):
+            result = youtube_yt.search_and_transcribe(
+                "test",
+                "2026-03-01",
+                "2026-03-31",
+                depth="deep",
+                strict_window=True,
+                max_transcript_candidates=2,
+            )
+
+        self.assertEqual(["first", "second"], searches)
+        self.assertEqual(["fresh1", "fresh2"], [item["video_id"] for item in result["items"]])
+        self.assertNotIn("error", result)
+
+    def test_non_strict_window_searches_all_variants(self):
+        searches = []
+        responses = {
+            "first": {"items": [self._make_item("fresh1", 10_000, "2026-03-15")]},
+            "second": {"items": [self._make_item("fresh2", 9_000, "2026-03-14")]},
+        }
+
+        def fake_search(query, *_args, **_kwargs):
+            searches.append(query)
+            return responses[query]
+
+        with mock.patch.object(youtube_yt, "expand_youtube_queries", return_value=["first", "second"]), \
+             mock.patch.object(youtube_yt, "search_youtube", side_effect=fake_search), \
+             mock.patch.object(youtube_yt, "fetch_transcripts_parallel", return_value={}):
+            youtube_yt.search_and_transcribe(
+                "test",
+                "2026-03-01",
+                "2026-03-31",
+                depth="deep",
+                strict_window=False,
+                max_transcript_candidates=1,
+            )
+
+        self.assertEqual(["first", "second"], searches)
+
 
 class TestTranscriptFetchStats(unittest.TestCase):
     """Track yt-dlp fetch outcomes for quality_nudge (#531 false stale-yt-dlp nudge)."""

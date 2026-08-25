@@ -1,1 +1,1 @@
-YouTube transcript retrieval can now be run in strict-window mode, dropping stale or undated video candidates before transcript fetches, stopping expanded search variants after enough in-window candidates are found, and allowing callers to cap transcript attempts per run.
+YouTube transcript retrieval can now be run in strict-window mode, dropping stale or undated video candidates before transcript fetches, stopping expanded search variants after two in-window candidates, capping strict runs at two expanded variants, and allowing callers to cap transcript attempts per run.

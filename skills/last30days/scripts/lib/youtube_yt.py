@@ -1162,10 +1162,17 @@ def _strict_search_candidate_target(
     depth: str,
     max_transcript_candidates: Optional[int],
 ) -> int:
+    """Fresh candidate count needed before strict-mode query expansion can stop.
+
+    Transcript attempt budget and search sufficiency are separate controls: a
+    daily run may be allowed to fetch several transcripts, but two fresh
+    candidates are enough evidence to skip lower-value expanded variants.
+    """
     if max_transcript_candidates is not None:
-        return max(1, int(max_transcript_candidates))
-    transcript_limit = TRANSCRIPT_LIMITS.get(depth, TRANSCRIPT_LIMITS["default"])
-    return max(1, transcript_limit)
+        budget = int(max_transcript_candidates)
+    else:
+        budget = TRANSCRIPT_LIMITS.get(depth, TRANSCRIPT_LIMITS["default"])
+    return max(1, min(budget, 2))
 
 
 def search_and_transcribe(
@@ -1198,6 +1205,8 @@ def search_and_transcribe(
     """
     # Step 1: Multi-query search — run yt-dlp for each expanded query
     queries = expand_youtube_queries(topic, depth)
+    if strict_window:
+        queries = queries[:2]
     seen_ids: Set[str] = set()
     items: List[Dict[str, Any]] = []
     search_error: Optional[str] = None
@@ -1284,6 +1293,11 @@ def search_and_transcribe(
         item["captions_disabled"] = vid in captions_disabled_ids
 
     result: Dict[str, Any] = {"items": items}
+    if search_error and not strict_window:
+        # Non-strict/baseline runs still need to expose partial coverage when
+        # one variant fails but another returns items. Strict daily runs make
+        # variant coverage intentionally bounded, so recovered hits are OK.
+        result["error"] = search_error
     return result
 
 

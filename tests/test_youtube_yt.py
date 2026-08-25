@@ -679,12 +679,39 @@ class TestSearchAndTranscribe(unittest.TestCase):
                 "2026-03-31",
                 depth="deep",
                 strict_window=True,
-                max_transcript_candidates=2,
+                max_transcript_candidates=5,
             )
 
         self.assertEqual(["first"], searches)
         self.assertEqual(["fresh1", "fresh2"], [item["video_id"] for item in result["items"]])
         self.assertEqual(2, len(ft_mock.call_args[0][0]))
+
+    def test_strict_window_continues_when_first_variant_has_only_one_candidate(self):
+        searches = []
+        responses = {
+            "first": {"items": [self._make_item("fresh1", 10_000, "2026-03-15")]},
+            "second": {"items": [self._make_item("fresh2", 9_000, "2026-03-14")]},
+            "third": {"items": [self._make_item("fresh3", 8_000, "2026-03-13")]},
+        }
+
+        def fake_search(query, *_args, **_kwargs):
+            searches.append(query)
+            return responses[query]
+
+        with mock.patch.object(youtube_yt, "expand_youtube_queries", return_value=["first", "second", "third"]), \
+             mock.patch.object(youtube_yt, "search_youtube", side_effect=fake_search), \
+             mock.patch.object(youtube_yt, "fetch_transcripts_parallel", return_value={}):
+            result = youtube_yt.search_and_transcribe(
+                "test",
+                "2026-03-01",
+                "2026-03-31",
+                depth="deep",
+                strict_window=True,
+                max_transcript_candidates=5,
+            )
+
+        self.assertEqual(["first", "second"], searches)
+        self.assertEqual(["fresh1", "fresh2"], [item["video_id"] for item in result["items"]])
 
     def test_strict_window_continues_after_empty_or_timed_out_variant(self):
         searches = []
@@ -719,6 +746,52 @@ class TestSearchAndTranscribe(unittest.TestCase):
         self.assertEqual(["fresh1", "fresh2"], [item["video_id"] for item in result["items"]])
         self.assertNotIn("error", result)
 
+    def test_strict_window_caps_search_variants_when_all_results_are_out_of_window(self):
+        searches = []
+        responses = {
+            "first": {"items": [self._make_item("old1", 10_000, "2026-02-10")]},
+            "second": {"items": [self._make_item("old2", 9_000, "2026-02-11")]},
+            "third": {"items": [self._make_item("fresh3", 8_000, "2026-03-13")]},
+        }
+
+        def fake_search(query, *_args, **_kwargs):
+            searches.append(query)
+            return responses[query]
+
+        with mock.patch.object(youtube_yt, "expand_youtube_queries", return_value=["first", "second", "third"]), \
+             mock.patch.object(youtube_yt, "search_youtube", side_effect=fake_search), \
+             mock.patch.object(youtube_yt, "fetch_transcripts_parallel") as ft_mock:
+            result = youtube_yt.search_and_transcribe(
+                "test",
+                "2026-03-01",
+                "2026-03-31",
+                depth="deep",
+                strict_window=True,
+                max_transcript_candidates=5,
+            )
+
+        self.assertEqual(["first", "second"], searches)
+        self.assertEqual([], result["items"])
+        ft_mock.assert_not_called()
+
+    def test_strict_window_candidate_target_does_not_lower_transcript_budget(self):
+        items = [self._make_item(f"fresh{i}", 10_000 - i, "2026-03-15") for i in range(6)]
+
+        with mock.patch.object(youtube_yt, "expand_youtube_queries", return_value=["first", "second"]), \
+             mock.patch.object(youtube_yt, "search_youtube", return_value={"items": items}) as search_mock, \
+             mock.patch.object(youtube_yt, "fetch_transcripts_parallel", return_value={}) as ft_mock:
+            youtube_yt.search_and_transcribe(
+                "test",
+                "2026-03-01",
+                "2026-03-31",
+                depth="deep",
+                strict_window=True,
+                max_transcript_candidates=5,
+            )
+
+        self.assertEqual(1, search_mock.call_count)
+        self.assertEqual(5, len(ft_mock.call_args[0][0]))
+
     def test_non_strict_window_searches_all_variants(self):
         searches = []
         responses = {
@@ -743,6 +816,29 @@ class TestSearchAndTranscribe(unittest.TestCase):
             )
 
         self.assertEqual(["first", "second"], searches)
+
+    def test_non_strict_window_preserves_partial_error_with_items(self):
+        responses = {
+            "first": {"items": [], "error": "Search timed out after 120s"},
+            "second": {"items": [self._make_item("fresh1", 10_000, "2026-03-15")]},
+        }
+
+        def fake_search(query, *_args, **_kwargs):
+            return responses[query]
+
+        with mock.patch.object(youtube_yt, "expand_youtube_queries", return_value=["first", "second"]), \
+             mock.patch.object(youtube_yt, "search_youtube", side_effect=fake_search), \
+             mock.patch.object(youtube_yt, "fetch_transcripts_parallel", return_value={}):
+            result = youtube_yt.search_and_transcribe(
+                "test",
+                "2026-03-01",
+                "2026-03-31",
+                depth="deep",
+                strict_window=False,
+            )
+
+        self.assertIn("error", result)
+        self.assertIn("timed out", result["error"])
 
 
 class TestTranscriptFetchStats(unittest.TestCase):

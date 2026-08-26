@@ -588,6 +588,232 @@ class TestSearchAndTranscribe(unittest.TestCase):
         # music videos should have empty transcripts
         self.assertFalse(items_by_id["music1"]["transcript_snippet"])
 
+
+class TestYouTubeDataApiDiscovery(unittest.TestCase):
+    """Tests for the opt-in YouTube Data API discovery backend."""
+
+    def setUp(self):
+        youtube_yt.reset_transcript_fetch_stats()
+        self.urls = []
+
+    def _make_item(self, video_id, views, date="2026-03-15"):
+        return {
+            "video_id": video_id,
+            "title": f"Video {video_id}",
+            "url": f"https://www.youtube.com/watch?v={video_id}",
+            "channel_name": "TestChannel",
+            "date": date,
+            "engagement": {"views": views, "likes": 10, "comments": 5},
+            "relevance": 0.8,
+            "why_relevant": "test",
+            "description": "test desc",
+            "duration": 600,
+        }
+
+    class _Resp:
+        def __init__(self, payload):
+            self._payload = payload
+
+        def read(self):
+            return json.dumps(self._payload).encode("utf-8")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+    def _mock_urlopen(self, req, *, timeout=None):
+        import urllib.parse
+
+        url = req.full_url
+        self.urls.append(url)
+        parsed = urllib.parse.urlparse(url)
+        query = urllib.parse.parse_qs(parsed.query)
+        if parsed.path.endswith("/search"):
+            order = query["order"][0]
+            duration = query["videoDuration"][0]
+            video_id = f"{order[:3]}-{duration[:3]}"
+            return self._Resp({
+                "items": [
+                    {
+                        "id": {"videoId": video_id},
+                        "snippet": {
+                            "publishedAt": "2026-08-25T12:00:00Z",
+                            "channelId": "chan-1",
+                            "channelTitle": "Authority Channel",
+                            "title": f"{order} {duration} AEO GEO",
+                            "description": "answer engine optimization and generative engine optimization",
+                            "liveBroadcastContent": "none",
+                        },
+                    }
+                ]
+            })
+        if parsed.path.endswith("/videos"):
+            ids = query["id"][0].split(",")
+            return self._Resp({
+                "items": [
+                    {
+                        "id": vid,
+                        "snippet": {
+                            "publishedAt": "2026-08-25T12:00:00Z",
+                            "channelId": "chan-1",
+                            "channelTitle": "Authority Channel",
+                            "title": f"Video {vid}",
+                            "description": "generative engine optimization",
+                            "liveBroadcastContent": "none",
+                        },
+                        "contentDetails": {"duration": "PT12M30S"},
+                        "statistics": {"viewCount": "1200", "likeCount": "80", "commentCount": "9"},
+                    }
+                    for vid in ids
+                ]
+            })
+        raise urllib.error.URLError("unexpected URL")
+
+    def _search_urls(self):
+        return [url for url in self.urls if "/youtube/v3/search?" in url]
+
+    def _video_urls(self):
+        return [url for url in self.urls if "/youtube/v3/videos?" in url]
+
+    def test_data_api_uses_medium_long_without_caption_filter(self):
+        with mock.patch("lib.youtube_yt.urllib.request.urlopen", side_effect=self._mock_urlopen), \
+             mock.patch.object(
+                 youtube_yt,
+                 "fetch_transcripts_batched_until_rate_limited",
+                 return_value=({"dat-med": "transcript text"}, {"attempted": 1, "rate_limited": False, "failures": 0}),
+             ):
+            result = youtube_yt.search_and_transcribe_data_api(
+                "answer engine optimization generative engine optimization ai search",
+                "2026-08-24",
+                "2026-08-25",
+                depth="deep",
+                api_key="secret",
+                strict_window=True,
+                search_orders="date,relevance",
+                video_durations="medium,long",
+                max_search_calls=4,
+                max_transcript_candidates=1,
+            )
+
+        search_urls = self._search_urls()
+        self.assertEqual(4, len(search_urls))
+        joined = "\n".join(search_urls)
+        self.assertIn("publishedAfter=2026-08-24T00%3A00%3A00Z", joined)
+        self.assertIn("publishedBefore=2026-08-26T00%3A00%3A00Z", joined)
+        self.assertIn("videoDuration=medium", joined)
+        self.assertIn("videoDuration=long", joined)
+        self.assertNotIn("videoCaption", joined)
+        self.assertEqual(4, result["api_summary"]["search_calls"])
+        self.assertTrue(result["items"])
+
+    def test_data_api_caps_search_calls(self):
+        with mock.patch("lib.youtube_yt.urllib.request.urlopen", side_effect=self._mock_urlopen), \
+             mock.patch.object(
+                 youtube_yt,
+                 "fetch_transcripts_batched_until_rate_limited",
+                 return_value=({}, {"attempted": 0, "rate_limited": False, "failures": 0}),
+             ):
+            youtube_yt.search_and_transcribe_data_api(
+                "generative engine optimization",
+                "2026-08-24",
+                "2026-08-25",
+                depth="deep",
+                api_key="secret",
+                search_orders="date,relevance,viewCount",
+                video_durations="medium,long",
+                max_search_calls=2,
+            )
+
+        self.assertEqual(2, len(self._search_urls()))
+
+    def test_videos_list_batches_ids_by_fifty(self):
+        def mock_open(req, *, timeout=None):
+            import urllib.parse
+
+            url = req.full_url
+            self.urls.append(url)
+            parsed = urllib.parse.urlparse(url)
+            query = urllib.parse.parse_qs(parsed.query)
+            if parsed.path.endswith("/search"):
+                return self._Resp({
+                    "items": [
+                        {
+                            "id": {"videoId": f"vid{i:02d}"},
+                            "snippet": {
+                                "publishedAt": "2026-08-25T12:00:00Z",
+                                "channelId": "chan-1",
+                                "channelTitle": "Authority Channel",
+                                "title": f"Video {i}",
+                                "description": "generative engine optimization",
+                                "liveBroadcastContent": "none",
+                            },
+                        }
+                        for i in range(51)
+                    ]
+                })
+            if parsed.path.endswith("/videos"):
+                ids = query["id"][0].split(",")
+                return self._Resp({
+                    "items": [
+                        {
+                            "id": vid,
+                            "snippet": {
+                                "publishedAt": "2026-08-25T12:00:00Z",
+                                "channelId": "chan-1",
+                                "channelTitle": "Authority Channel",
+                                "title": f"Video {vid}",
+                                "description": "generative engine optimization",
+                                "liveBroadcastContent": "none",
+                            },
+                            "contentDetails": {"duration": "PT8M"},
+                            "statistics": {"viewCount": "10", "likeCount": "1", "commentCount": "0"},
+                        }
+                        for vid in ids
+                    ]
+                })
+            raise urllib.error.URLError("unexpected URL")
+
+        with mock.patch("lib.youtube_yt.urllib.request.urlopen", side_effect=mock_open), \
+             mock.patch.object(
+                 youtube_yt,
+                 "fetch_transcripts_batched_until_rate_limited",
+                 return_value=({}, {"attempted": 0, "rate_limited": False, "failures": 0}),
+             ):
+            youtube_yt.search_and_transcribe_data_api(
+                "generative engine optimization",
+                "2026-08-24",
+                "2026-08-25",
+                depth="deep",
+                api_key="secret",
+                search_orders="date",
+                video_durations="medium",
+                max_search_calls=1,
+            )
+
+        self.assertEqual(2, len(self._video_urls()))
+
+    def test_batched_transcripts_stop_after_rate_limit(self):
+        attempted = []
+
+        def fake_fetch(video_id, temp_dir, status=None, token=None):
+            attempted.append(video_id)
+            if video_id == "rl":
+                status["ytdlp_error"] = "HTTP Error 429: Too Many Requests"
+            return None
+
+        with mock.patch.object(youtube_yt, "fetch_transcript", side_effect=fake_fetch):
+            results, summary = youtube_yt.fetch_transcripts_batched_until_rate_limited(
+                ["ok1", "rl", "skipped"],
+                batch_size=2,
+            )
+
+        self.assertEqual({"ok1", "rl"}, set(attempted))
+        self.assertNotIn("skipped", results)
+        self.assertTrue(summary["rate_limited"])
+        self.assertEqual(2, summary["attempted"])
+
     def test_transcript_limit_zero_skips_fetch(self):
         """When transcript_limit is 0 (quick depth), no transcripts are fetched."""
         items = [self._make_item("vid1", 1000)]

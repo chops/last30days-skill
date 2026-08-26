@@ -578,6 +578,7 @@ def get_config(policy: ConfigLoadPolicy | None = None) -> dict[str, Any]:
         # free tier is preferred; OPENAI_API_KEY is the paid backstop (already
         # resolved above via openai_auth).
         ('GROQ_API_KEY', None),
+        ('YOUTUBE_API_KEY', None),
         ('LAST30DAYS_YT_SUB_LANGS', 'en,es,pt'),
         ('LAST30DAYS_YT_TRANSCRIPT_FAST_TIMEOUT', None),
         ('LAST30DAYS_YT_SEARCH_TIMEOUT', None),
@@ -1005,6 +1006,11 @@ def is_youtube_sc_available(config: dict[str, Any]) -> bool:
     Used when yt-dlp is not installed or fails.
     """
     return bool(config.get('SCRAPECREATORS_API_KEY'))
+
+
+def is_youtube_data_api_available(config: dict[str, Any]) -> bool:
+    """Check if YouTube Data API discovery is available."""
+    return bool(config.get('YOUTUBE_API_KEY'))
 
 
 def is_hackernews_available() -> bool:

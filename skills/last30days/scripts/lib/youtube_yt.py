@@ -18,8 +18,13 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import date as _date
+from datetime import datetime as _datetime
+from datetime import timedelta as _timedelta
+from datetime import timezone as _timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -89,6 +94,14 @@ _search_cache_lock = threading.Lock()
 # comment API can never dominate a run's wall clock (bounded to 3 videos).
 _COMMENT_TIMEOUT = 20
 _SC_LOW_CREDIT_THRESHOLD = 50  # warn once ScrapeCreators credits drop below this
+_YOUTUBE_API_SEARCH_URL = "https://www.googleapis.com/youtube/v3/search"
+_YOUTUBE_API_VIDEOS_URL = "https://www.googleapis.com/youtube/v3/videos"
+_YOUTUBE_API_DEFAULT_MAX_SEARCH_CALLS = 4
+_YOUTUBE_API_SEARCH_DAILY_CALL_CAP = 100
+_YOUTUBE_API_MAX_RESULTS = 50
+_YOUTUBE_API_SEARCH_ORDERS = {"date", "rating", "relevance", "title", "videoCount", "viewCount"}
+_YOUTUBE_API_VIDEO_DURATIONS = {"any", "long", "medium", "short"}
+_YOUTUBE_API_LIMITER = http.RateLimiter(rate_per_sec=1.0, burst=1)
 # Transient = worth retrying (and definitely not "no captions").
 _TRANSIENT_RE = re.compile(
     r"429|too many requests|sign in to confirm|not a bot|rate.?limit"
@@ -1156,6 +1169,433 @@ def _prefer_search_error(current: Optional[str], new: str) -> str:
         return len(priority)
 
     return new if _rank(new) < _rank(current) else current
+
+
+def _csv_tokens(value: Optional[str], default: List[str], allowed: Set[str]) -> List[str]:
+    raw_tokens = default if not value else [token.strip() for token in value.split(",")]
+    tokens: List[str] = []
+    for token in raw_tokens:
+        if not token:
+            continue
+        canonical = token
+        lower_map = {item.lower(): item for item in allowed}
+        canonical = lower_map.get(token.lower(), canonical)
+        if canonical not in allowed or canonical in tokens:
+            continue
+        tokens.append(canonical)
+    return tokens or list(default)
+
+
+def _api_window_bounds(from_date: str, to_date: str) -> Tuple[str, str]:
+    """Return UTC day-granular YouTube API bounds, with ``to_date`` exclusive."""
+    start = _date.fromisoformat(from_date)
+    end = _date.fromisoformat(to_date) + _timedelta(days=1)
+    return f"{start.isoformat()}T00:00:00Z", f"{end.isoformat()}T00:00:00Z"
+
+
+_ISO_DURATION_RE = re.compile(
+    r"^P(?:(?P<days>\d+)D)?(?:T(?:(?P<hours>\d+)H)?(?:(?P<minutes>\d+)M)?(?:(?P<seconds>\d+)S)?)?$"
+)
+
+
+def _iso8601_duration_seconds(value: str) -> Optional[int]:
+    match = _ISO_DURATION_RE.match(value or "")
+    if not match:
+        return None
+    parts = {key: int(raw) if raw else 0 for key, raw in match.groupdict().items()}
+    return (
+        parts["days"] * 86_400
+        + parts["hours"] * 3_600
+        + parts["minutes"] * 60
+        + parts["seconds"]
+    )
+
+
+def _parse_int(value: Any) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _api_get_json(url: str, params: Dict[str, Any], api_key: str, *, timeout: int = 30) -> Dict[str, Any]:
+    clean_params = {key: value for key, value in params.items() if value not in (None, "")}
+    clean_params["key"] = api_key
+    full_url = f"{url}?{urllib.parse.urlencode(clean_params)}"
+    req = urllib.request.Request(
+        full_url,
+        headers={
+            "Accept": "application/json",
+            "User-Agent": "last30days-youtube-data-api/1.0",
+        },
+    )
+    _YOUTUBE_API_LIMITER.acquire()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        try:
+            body = exc.read().decode("utf-8", errors="replace")
+        except Exception:
+            body = ""
+        detail = body[:240].replace(api_key, "<redacted>")
+        raise RuntimeError(f"HTTP Error {exc.code}: {detail}") from exc
+    except (urllib.error.URLError, OSError, TimeoutError) as exc:
+        raise RuntimeError(str(exc).replace(api_key, "<redacted>")) from exc
+
+    try:
+        return json.loads(body)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("invalid YouTube API JSON response") from exc
+
+
+def _youtube_api_search_page(
+    *,
+    api_key: str,
+    query: str,
+    order: str,
+    duration: str,
+    published_after: str,
+    published_before: str,
+    page_token: Optional[str] = None,
+) -> Dict[str, Any]:
+    params = {
+        "part": "snippet",
+        "type": "video",
+        "q": query,
+        "order": order,
+        "videoDuration": duration,
+        "publishedAfter": published_after,
+        "publishedBefore": published_before,
+        "maxResults": _YOUTUBE_API_MAX_RESULTS,
+        "relevanceLanguage": "en",
+        "regionCode": "US",
+        "safeSearch": "none",
+        "pageToken": page_token,
+        "fields": (
+            "nextPageToken,items(id/videoId,"
+            "snippet(publishedAt,channelId,channelTitle,title,description,liveBroadcastContent))"
+        ),
+    }
+    return _api_get_json(_YOUTUBE_API_SEARCH_URL, params, api_key)
+
+
+def _youtube_api_videos(api_key: str, video_ids: List[str]) -> List[Dict[str, Any]]:
+    if not video_ids:
+        return []
+    params = {
+        "part": "snippet,contentDetails,statistics",
+        "id": ",".join(video_ids),
+        "maxResults": _YOUTUBE_API_MAX_RESULTS,
+        "fields": (
+            "items(id,snippet(publishedAt,channelId,channelTitle,title,description,"
+            "liveBroadcastContent),contentDetails(duration),"
+            "statistics(viewCount,likeCount,commentCount))"
+        ),
+    }
+    data = _api_get_json(_YOUTUBE_API_VIDEOS_URL, params, api_key)
+    return list(data.get("items") or [])
+
+
+def _published_age_days(published_at: str, to_date: str) -> float:
+    try:
+        published = _datetime.fromisoformat(published_at.replace("Z", "+00:00"))
+        end = _datetime.combine(
+            _date.fromisoformat(to_date) + _timedelta(days=1),
+            _datetime.min.time(),
+            tzinfo=_timezone.utc,
+        )
+        return max(0.0, (end - published.astimezone(_timezone.utc)).total_seconds() / 86_400.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _api_candidate_sort_key(item: Dict[str, Any], topic: str, to_date: str) -> Tuple[float, float, float, float, float]:
+    views = item.get("engagement", {}).get("views", 0) or 0
+    comments = item.get("engagement", {}).get("comments", 0) or 0
+    age_days = _published_age_days(str(item.get("published_at") or ""), to_date)
+    matured_velocity = 0.0 if age_days < 1.0 else math.log1p(views / max(age_days, 1.0))
+    return (
+        float(item.get("relevance") or _compute_relevance(topic, item.get("title", ""))),
+        matured_velocity,
+        math.log1p(comments),
+        math.log1p(views),
+        dates.recency_score(item.get("date", "")),
+    )
+
+
+def _normalize_api_video(
+    video: Dict[str, Any],
+    *,
+    topic: str,
+    discovery_order: str,
+    discovery_duration: str,
+) -> Optional[Dict[str, Any]]:
+    video_id = str(video.get("id") or "")
+    if not video_id:
+        return None
+    snippet = video.get("snippet") or {}
+    if str(snippet.get("liveBroadcastContent") or "").lower() in {"live", "upcoming"}:
+        return None
+    content = video.get("contentDetails") or {}
+    stats = video.get("statistics") or {}
+    title = str(snippet.get("title") or "")
+    description = str(snippet.get("description") or "")[:500]
+    published_at = str(snippet.get("publishedAt") or "")
+    date_str = published_at[:10] if len(published_at) >= 10 else None
+    duration_seconds = _iso8601_duration_seconds(str(content.get("duration") or ""))
+    channel_name = str(snippet.get("channelTitle") or "")
+    return {
+        "video_id": video_id,
+        "title": title,
+        "url": f"https://www.youtube.com/watch?v={video_id}",
+        "channel_name": channel_name,
+        "channel_id": str(snippet.get("channelId") or ""),
+        "date": date_str,
+        "published_at": published_at,
+        "engagement": {
+            "views": _parse_int(stats.get("viewCount")),
+            "likes": _parse_int(stats.get("likeCount")),
+            "comments": _parse_int(stats.get("commentCount")),
+        },
+        "duration": duration_seconds,
+        "duration_seconds": duration_seconds,
+        "duration_bucket": discovery_duration,
+        "relevance": _compute_relevance(topic, f"{title} {description}"),
+        "why_relevant": f"YouTube Data API: {title[:60] or topic}",
+        "description": description,
+        "discovery_backend": "youtube_data_api",
+        "discovery_order": discovery_order,
+        "discovery_duration": discovery_duration,
+    }
+
+
+def _rate_limited_status(status: Dict[str, Any]) -> bool:
+    return bool(status.get("ytdlp_error")) and classify_run_failure(str(status["ytdlp_error"])) == health.RATE_LIMITED
+
+
+def fetch_transcripts_batched_until_rate_limited(
+    video_ids: List[str],
+    *,
+    batch_size: int = 2,
+    out_captions_disabled: Optional[Set[str]] = None,
+    token: Optional[str] = None,
+) -> Tuple[Dict[str, Optional[str]], Dict[str, Any]]:
+    """Fetch transcripts in small batches and stop after a YouTube 429/bot gate.
+
+    This keeps the normal process-wide yt-dlp concurrency cap, but avoids
+    submitting an arbitrarily large batch after the first hard rate-limit signal.
+    """
+    results: Dict[str, Optional[str]] = {}
+    statuses: Dict[str, Dict[str, Any]] = {}
+    if not video_ids:
+        return results, {"attempted": 0, "rate_limited": False, "failures": 0}
+
+    batch_size = max(1, min(batch_size, _YTDLP_MAX_CONCURRENT))
+    _log(f"Fetching transcripts for up to {len(video_ids)} API-discovered videos")
+    rate_limited = False
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        for start in range(0, len(video_ids), batch_size):
+            batch = video_ids[start:start + batch_size]
+            statuses.update({vid: {} for vid in batch})
+            with ThreadPoolExecutor(max_workers=len(batch)) as executor:
+                futures = {
+                    http.submit_with_context(
+                        executor, fetch_transcript, vid, temp_dir, statuses[vid], token,
+                    ): vid
+                    for vid in batch
+                }
+                for future in as_completed(futures):
+                    vid = futures[future]
+                    try:
+                        results[vid] = future.result()
+                    except OSError as exc:
+                        _log(f"Transcript fetch error for {vid}: {exc}")
+                        results[vid] = None
+                    except Exception as exc:
+                        _log(f"Unexpected transcript error for {vid}: {type(exc).__name__}: {exc}")
+                        results[vid] = None
+            if any(_rate_limited_status(statuses[vid]) for vid in batch):
+                rate_limited = True
+                _log("Stopping YouTube transcript fetches after rate-limit signal")
+                break
+
+    if out_captions_disabled is not None:
+        for vid, st in statuses.items():
+            if st.get("no_caption_tracks"):
+                out_captions_disabled.add(vid)
+
+    attempted = len(statuses)
+    got = sum(1 for value in results.values() if value)
+    failures = sum(1 for value in results.values() if value is None)
+    _log(f"Got transcripts for {got}/{attempted} API-discovered videos ({failures} failed)")
+    return results, {
+        "attempted": attempted,
+        "rate_limited": rate_limited,
+        "failures": failures,
+    }
+
+
+def search_and_transcribe_data_api(
+    topic: str,
+    from_date: str,
+    to_date: str,
+    depth: str = "default",
+    *,
+    api_key: Optional[str],
+    token: Optional[str] = None,
+    strict_window: bool = False,
+    max_transcript_candidates: Optional[int] = None,
+    search_orders: Optional[str] = None,
+    video_durations: Optional[str] = None,
+    max_search_calls: Optional[int] = None,
+) -> Dict[str, Any]:
+    """YouTube Data API discovery with yt-dlp transcript extraction.
+
+    The API is used only to discover and enrich video metadata. Transcript
+    extraction still uses the existing yt-dlp/direct/SC cascade so we avoid
+    caption API OAuth scope and keep one transcript path.
+    """
+    if not api_key:
+        return {"items": [], "error": "YOUTUBE_API_KEY not configured"}
+
+    orders = _csv_tokens(search_orders, ["date", "relevance"], _YOUTUBE_API_SEARCH_ORDERS)
+    durations = _csv_tokens(video_durations, ["medium", "long"], _YOUTUBE_API_VIDEO_DURATIONS)
+    call_budget = max_search_calls or _YOUTUBE_API_DEFAULT_MAX_SEARCH_CALLS
+    call_budget = min(_YOUTUBE_API_SEARCH_DAILY_CALL_CAP, max(1, int(call_budget)))
+    published_after, published_before = _api_window_bounds(from_date, to_date)
+    api_query = topic.strip()
+    seen_ids: Set[str] = set()
+    discovered: List[Tuple[str, str, str]] = []
+    search_calls = 0
+    search_error: Optional[str] = None
+
+    _log(
+        "Searching YouTube Data API for "
+        f"'{api_query}' (orders={','.join(orders)}, durations={','.join(durations)}, "
+        f"max_search_calls={call_budget})"
+    )
+
+    for order in orders:
+        for duration in durations:
+            if search_calls >= call_budget:
+                break
+            try:
+                data = _youtube_api_search_page(
+                    api_key=api_key,
+                    query=api_query,
+                    order=order,
+                    duration=duration,
+                    published_after=published_after,
+                    published_before=published_before,
+                )
+                search_calls += 1
+            except Exception as exc:
+                search_error = _prefer_search_error(search_error, str(exc))
+                continue
+            for entry in data.get("items") or []:
+                video_id = str((entry.get("id") or {}).get("videoId") or "")
+                if not video_id or video_id in seen_ids:
+                    continue
+                snippet = entry.get("snippet") or {}
+                if str(snippet.get("liveBroadcastContent") or "").lower() in {"live", "upcoming"}:
+                    continue
+                seen_ids.add(video_id)
+                discovered.append((video_id, order, duration))
+        if search_calls >= call_budget:
+            break
+
+    if not discovered:
+        payload: Dict[str, Any] = {"items": []}
+        if search_error:
+            payload["error"] = search_error
+        return payload
+
+    order_by_id = {video_id: order for video_id, order, _duration in discovered}
+    duration_by_id = {video_id: duration for video_id, _order, duration in discovered}
+    videos: List[Dict[str, Any]] = []
+    video_ids = [video_id for video_id, _order, _duration in discovered]
+    for start in range(0, len(video_ids), 50):
+        chunk = video_ids[start:start + 50]
+        try:
+            videos.extend(_youtube_api_videos(api_key, chunk))
+        except Exception as exc:
+            search_error = _prefer_search_error(search_error, str(exc))
+
+    items = [
+        item
+        for item in (
+            _normalize_api_video(
+                video,
+                topic=api_query,
+                discovery_order=order_by_id.get(str(video.get("id") or ""), ""),
+                discovery_duration=duration_by_id.get(str(video.get("id") or ""), ""),
+            )
+            for video in videos
+        )
+        if item is not None
+    ]
+    if strict_window:
+        before = len(items)
+        items = _strict_window_filter(items, from_date, to_date)
+        if before != len(items):
+            _log(f"YouTube Data API strict window pruned {before - len(items)} videos")
+    items.sort(key=lambda item: _api_candidate_sort_key(item, api_query, to_date), reverse=True)
+
+    transcript_limit = TRANSCRIPT_LIMITS.get(depth, TRANSCRIPT_LIMITS["default"])
+    if transcript_limit <= 0 or not items:
+        for item in items:
+            item["transcript_snippet"] = ""
+            item["transcript_highlights"] = []
+        payload = {"items": items}
+        if search_error:
+            payload["error"] = search_error
+        return payload
+
+    default_attempts = transcript_limit * 3
+    attempt_count = min(len(items), max_transcript_candidates or default_attempts)
+    candidates = sorted(items, key=_transcript_candidate_sort_key, reverse=True)[:attempt_count]
+    captions_disabled: Set[str] = set()
+    transcripts, transcript_summary = fetch_transcripts_batched_until_rate_limited(
+        [item["video_id"] for item in candidates],
+        out_captions_disabled=captions_disabled,
+        token=token,
+    )
+
+    _TRANSCRIPT_FETCH_STATS["attempts"] += transcript_summary["attempted"]
+    _TRANSCRIPT_FETCH_STATS["failures"] += transcript_summary["failures"]
+    for item in items:
+        vid = item["video_id"]
+        if vid in captions_disabled:
+            item["captions_disabled"] = True
+        transcript = transcripts.get(vid)
+        if transcript:
+            item["transcript_snippet"] = transcript
+            item["transcript_highlights"] = extract_transcript_highlights(transcript, api_query)
+        else:
+            item["transcript_snippet"] = ""
+            item["transcript_highlights"] = []
+
+    payload = {
+        "items": items,
+        "api_summary": {
+            "backend": "youtube_data_api",
+            "query": api_query,
+            "orders": orders,
+            "video_durations": durations,
+            "search_calls": search_calls,
+            "videos_discovered": len(discovered),
+            "videos_enriched": len(items),
+            "transcript_attempts": transcript_summary["attempted"],
+            "transcript_rate_limited": transcript_summary["rate_limited"],
+        },
+    }
+    if transcript_summary["rate_limited"]:
+        payload["error"] = "YouTube transcript fetch rate-limited; stopped further transcript attempts"
+    elif search_error:
+        payload["error"] = search_error
+    return payload
 
 
 def _strict_search_candidate_target(

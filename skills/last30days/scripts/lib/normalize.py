@@ -416,6 +416,17 @@ def _normalize_youtube(
         # video should be subtracted from the degraded-transcript-ratio
         # denominator (it was never going to produce a transcript).
         metadata["captions_disabled"] = True
+    for key in (
+        "channel_id",
+        "duration_seconds",
+        "duration_bucket",
+        "discovery_backend",
+        "discovery_order",
+        "discovery_duration",
+    ):
+        value = item.get(key)
+        if value not in (None, ""):
+            metadata[key] = value
     metadata["top_comments"] = _remap_comments(
         item.get("top_comments") or [],
         score_keys=("score", "likes"),

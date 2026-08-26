@@ -271,7 +271,7 @@ def available_sources(
             x_pending = env.x_pending_browser_auth(config)
         if x_pending:
             available.append("x")
-    if which("yt-dlp") or env.is_youtube_sc_available(config):
+    if which("yt-dlp") or env.is_youtube_sc_available(config) or env.is_youtube_data_api_available(config):
         available.append("youtube")
     available.extend(["hackernews", "polymarket"])
     # StockTwits is gated to ticker/crypto topics only (flag set in run()).
@@ -4496,11 +4496,13 @@ def _retrieve_stream_impl(
             )
         return items, artifact
     if source == "youtube":
-        # Use raw_topic so expand_youtube_queries() generates diverse variants
-        # from the original user topic, not the planner's narrowed search_query.
-        yt_query = raw_topic or subquery.search_query
         result = None
         youtube_failure: str | None = None
+        backend = str(config.get("_youtube_search_backend") or "yt-dlp").strip().lower()
+        # The API backend is used for explicit source-specific lanes, so it
+        # honors the plan query. The legacy yt-dlp path still uses raw_topic so
+        # expand_youtube_queries() can generate broader YouTube variants.
+        yt_query = subquery.search_query if backend in {"data-api", "youtube-api", "api"} else (raw_topic or subquery.search_query)
         # ScrapeCreators key (when present) is the default-on backup tier: it
         # powers the per-video transcript fallback, the SC search fallback, and
         # comment enrichment. None when no key, which keeps everything keyless.
@@ -4508,8 +4510,28 @@ def _retrieve_stream_impl(
             config.get("SCRAPECREATORS_API_KEY", "")
             if env.is_youtube_sc_available(config) else None
         )
+        if backend in {"data-api", "youtube-api", "api"}:
+            try:
+                result = youtube_yt.search_and_transcribe_data_api(
+                    yt_query,
+                    from_date,
+                    to_date,
+                    depth=depth,
+                    api_key=config.get("YOUTUBE_API_KEY"),
+                    token=sc_token,
+                    strict_window=bool(config.get("_youtube_strict_window")),
+                    max_transcript_candidates=config.get("_youtube_max_transcript_candidates"),
+                    search_orders=config.get("_youtube_search_orders"),
+                    video_durations=config.get("_youtube_video_durations"),
+                    max_search_calls=config.get("_youtube_api_max_search_calls"),
+                )
+                if result.get("error"):
+                    youtube_failure = str(result["error"])
+            except Exception as exc:
+                youtube_failure = str(exc)
+                result = None
         # Try yt-dlp first; the SC transcript fallback covers per-video failures.
-        if which("yt-dlp"):
+        if result is None and backend in {"yt-dlp", "ytdlp", "auto"} and which("yt-dlp"):
             try:
                 result = youtube_yt.search_and_transcribe(
                     yt_query,
@@ -4526,7 +4548,11 @@ def _retrieve_stream_impl(
                 youtube_failure = str(exc)
                 result = None
         # Fall back to SC YouTube search if yt-dlp failed or isn't installed.
-        if (result is None or not result.get("items")) and sc_token:
+        if (
+            backend in {"yt-dlp", "ytdlp", "auto"}
+            and (result is None or not result.get("items"))
+            and sc_token
+        ):
             try:
                 result = youtube_yt.search_youtube_sc(
                     yt_query,

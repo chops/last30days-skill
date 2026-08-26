@@ -802,6 +802,15 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Drop out-of-window YouTube candidates before fetching transcripts.")
     parser.add_argument("--youtube-max-transcript-candidates", dest="youtube_max_transcript_candidates", type=int,
                         help="Hard cap for YouTube transcript attempts after search and date filtering.")
+    parser.add_argument("--youtube-search-backend", dest="youtube_search_backend",
+                        choices=["yt-dlp", "data-api", "auto"], default="yt-dlp",
+                        help="YouTube discovery backend. data-api uses YouTube Data API search/videos plus yt-dlp transcripts.")
+    parser.add_argument("--youtube-search-orders", dest="youtube_search_orders",
+                        help="Comma-separated YouTube Data API search order values, e.g. date,relevance.")
+    parser.add_argument("--youtube-video-durations", dest="youtube_video_durations",
+                        help="Comma-separated YouTube Data API videoDuration values, e.g. medium,long.")
+    parser.add_argument("--youtube-api-max-search-calls", dest="youtube_api_max_search_calls", type=int,
+                        help="Hard cap on YouTube Data API search.list calls for this run.")
     parser.add_argument("--auto-resolve", action="store_true",
                         help="Use web search to discover subreddits/handles before planning (for platforms without WebSearch)")
     parser.add_argument("--github-user", help="GitHub username for person-mode search (e.g., steipete)")
@@ -3394,6 +3403,14 @@ def _main(
         config["_youtube_strict_window"] = True
     if args.youtube_max_transcript_candidates is not None:
         config["_youtube_max_transcript_candidates"] = args.youtube_max_transcript_candidates
+    if args.youtube_search_backend:
+        config["_youtube_search_backend"] = args.youtube_search_backend
+    if args.youtube_search_orders:
+        config["_youtube_search_orders"] = args.youtube_search_orders
+    if args.youtube_video_durations:
+        config["_youtube_video_durations"] = args.youtube_video_durations
+    if args.youtube_api_max_search_calls is not None:
+        config["_youtube_api_max_search_calls"] = args.youtube_api_max_search_calls
     try:
         x_related = [h.strip() for h in args.x_related.split(",") if h.strip()] if args.x_related else None
         subreddits = [s.strip().removeprefix("r/") for s in args.subreddits.split(",") if s.strip()] if args.subreddits else None

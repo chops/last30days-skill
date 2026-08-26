@@ -10,9 +10,10 @@ PATH. ``pipeline.available_sources`` checks ``shutil.which`` before including
 ``arxiv``. The functions below also detect the missing-binary case defensively.
 
 Default-on safety (two gates, both required):
-  1. Query construction. arXiv is queried with a *quoted* phrase and
-     ``--sort-by relevance``. Sorting by submitted-date instead returns the
-     newest cs.* papers regardless of topic -- topic-blind noise.
+  1. Query construction. arXiv is queried with a *quoted* phrase, the caller's
+     submitted-date window, and ``--sort-by relevance``. Sorting by
+     submitted-date instead returns the newest cs.* papers regardless of topic
+     -- topic-blind noise.
   2. Recency cutoff. Entries older than ``RECENCY_DAYS`` are dropped. Research
      does not trend on a 30-day clock, so this window is wider than the social
      sources' 30 days; it keeps arXiv current while dropping stale keyword
@@ -61,7 +62,27 @@ def _today() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _build_search_query(topic: str, *, quoted: bool = True) -> str:
+def _build_date_filter(from_date: str, to_date: str) -> Optional[str]:
+    """Build an inclusive arXiv submittedDate range from ISO calendar dates."""
+    try:
+        start_date = datetime.strptime(from_date, "%Y-%m-%d")
+        end_date = datetime.strptime(to_date, "%Y-%m-%d")
+    except (TypeError, ValueError):
+        return None
+    if start_date > end_date:
+        return None
+    start = start_date.strftime("%Y%m%d")
+    end = end_date.strftime("%Y%m%d")
+    return f"submittedDate:[{start}0000 TO {end}2359]"
+
+
+def _build_search_query(
+    topic: str,
+    *,
+    from_date: str = "",
+    to_date: str = "",
+    quoted: bool = True,
+) -> str:
     """Build the arXiv search-query string for ``topic``.
 
     Quoted (default): phrase-scoped exact match across all fields. Precise
@@ -71,11 +92,19 @@ def _build_search_query(topic: str, *, quoted: bool = True) -> str:
     an AND-conjoined clause for every individual term as a fallback retry.
 
     Inner double-quotes are stripped (arXiv has no phrase-escaping) either way.
+    The submitted-date range is an inclusive source-side filter; ranking stays
+    relevance-sorted to avoid topic-blind newest-paper noise.
     """
     phrase = _clean_phrase(topic)
     if quoted:
-        return f'all:"{phrase}"'
-    return " AND ".join(f'all:"{term}"' for term in phrase.split())
+        query = f'all:"{phrase}"'
+    else:
+        query = " AND ".join(f'all:"{term}"' for term in phrase.split())
+
+    date_filter = _build_date_filter(from_date, to_date)
+    if date_filter:
+        return f"{query} AND {date_filter}"
+    return query
 
 
 def _clean_phrase(topic: str) -> str:
@@ -83,12 +112,24 @@ def _clean_phrase(topic: str) -> str:
     return " ".join(topic.replace('"', " ").split())
 
 
-def _build_search_args(topic: str, limit: int, *, quoted: bool = True) -> List[str]:
+def _build_search_args(
+    topic: str,
+    limit: int,
+    *,
+    from_date: str = "",
+    to_date: str = "",
+    quoted: bool = True,
+) -> List[str]:
     return [
         CLI_BIN,
         "query",
         "--search-query",
-        _build_search_query(topic, quoted=quoted),
+        _build_search_query(
+            topic,
+            from_date=from_date,
+            to_date=to_date,
+            quoted=quoted,
+        ),
         "--sort-by",
         "relevance",
         "--max-results",
@@ -195,15 +236,30 @@ def search_arxiv(
     if not _clean_phrase(topic):
         return {"results": []}
     limit = DEPTH_CONFIG.get(depth, DEPTH_CONFIG["default"])
-    cmd = _build_search_args(topic, limit)
+    if (from_date or to_date) and not _build_date_filter(from_date, to_date):
+        _log(
+            "submittedDate filter omitted for invalid date window "
+            f"from_date={from_date!r} to_date={to_date!r}"
+        )
+    cmd = _build_search_args(topic, limit, from_date=from_date, to_date=to_date)
+    query = cmd[cmd.index("--search-query") + 1]
     _log(f"query '{topic}' (relevance, max={limit})")
+    _log(f"search_query={query}")
     response = _run_cli(cmd, timeout=SEARCH_TIMEOUT)
     _log(f"found {len(response.get('results') or [])} entries")
     # Retry a clean zero-result phrase match with individually quoted AND terms.
     # CLI failures, malformed responses, and missing binaries skip the retry.
     if not response.get("error") and not response.get("results"):
-        retry_cmd = _build_search_args(topic, limit, quoted=False)
+        retry_cmd = _build_search_args(
+            topic,
+            limit,
+            from_date=from_date,
+            to_date=to_date,
+            quoted=False,
+        )
+        retry_query = retry_cmd[retry_cmd.index("--search-query") + 1]
         _log(f"quoted phrase matched nothing; retrying unquoted for '{topic}'")
+        _log(f"search_query={retry_query}")
         response = _run_cli(retry_cmd, timeout=SEARCH_TIMEOUT)
         _log(f"unquoted retry found {len(response.get('results') or [])} entries")
     return response

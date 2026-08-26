@@ -1,8 +1,8 @@
 """Tests for the arXiv source adapter (lib/arxiv.py).
 
-Covers query construction (quoted phrase + relevance sort), the recency
-cutoff that doubles as off-topic gating, field mapping, and graceful
-degradation when the binary is absent.
+Covers query construction (quoted phrase + submitted-date window + relevance
+sort), the recency cutoff that doubles as off-topic gating, field mapping, and
+graceful degradation when the binary is absent.
 """
 
 from __future__ import annotations
@@ -33,12 +33,19 @@ def _entry(title, published, summary="An abstract.", authors=("Ada Lovelace",), 
 # ---- query construction ----
 
 def test_search_query_is_quoted_phrase_relevance_sorted():
-    args = arxiv._build_search_args("AI coding agents", 10)
-    joined = " ".join(args)
+    args = arxiv._build_search_args(
+        "AI coding agents",
+        10,
+        from_date="2026-06-01",
+        to_date="2026-06-27",
+    )
+    query = args[args.index("--search-query") + 1]
     assert '--search-query' in args
-    assert 'all:"AI coding agents"' in args  # quoted phrase
+    assert query == (
+        'all:"AI coding agents" AND submittedDate:[202606010000 TO 202606272359]'
+    )
     assert "--sort-by" in args and "relevance" in args  # NOT submittedDate
-    assert "submittedDate" not in joined
+    assert args[args.index("--sort-by") + 1] == "relevance"
 
 
 def test_search_query_strips_inner_quotes():
@@ -46,13 +53,33 @@ def test_search_query_strips_inner_quotes():
     assert q == 'all:"say hello world"'
 
 
+def test_search_query_strips_inner_quotes_with_date_range():
+    q = arxiv._build_search_query(
+        'say "hello" world',
+        from_date="2026-06-01",
+        to_date="2026-06-27",
+    )
+    assert q == (
+        'all:"say hello world" AND submittedDate:[202606010000 TO 202606272359]'
+    )
+
+
 def test_unquoted_fallback_search_args_conjoin_terms_at_command_boundary():
-    args = arxiv._build_search_args("AI video generation advances", 10, quoted=False)
+    args = arxiv._build_search_args(
+        "AI video generation advances",
+        10,
+        from_date="2026-06-01",
+        to_date="2026-06-27",
+        quoted=False,
+    )
     assert args == [
         "arxiv-pp-cli",
         "query",
         "--search-query",
-        'all:"AI" AND all:"video" AND all:"generation" AND all:"advances"',
+        (
+            'all:"AI" AND all:"video" AND all:"generation" AND all:"advances" '
+            "AND submittedDate:[202606010000 TO 202606272359]"
+        ),
         "--sort-by",
         "relevance",
         "--max-results",
@@ -62,10 +89,35 @@ def test_unquoted_fallback_search_args_conjoin_terms_at_command_boundary():
 
 
 def test_unquoted_fallback_quotes_operator_and_colon_terms_at_command_boundary():
-    args = arxiv._build_search_args("AI AND OR title:video", 5, quoted=False)
-    assert args[args.index("--search-query") + 1] == (
-        'all:"AI" AND all:"AND" AND all:"OR" AND all:"title:video"'
+    args = arxiv._build_search_args(
+        "AI AND OR title:video",
+        5,
+        from_date="2026-06-01",
+        to_date="2026-06-27",
+        quoted=False,
     )
+    assert args[args.index("--search-query") + 1] == (
+        'all:"AI" AND all:"AND" AND all:"OR" AND all:"title:video" '
+        "AND submittedDate:[202606010000 TO 202606272359]"
+    )
+
+
+def test_invalid_date_range_omits_submitted_date_filter():
+    q = arxiv._build_search_query(
+        "AI coding agents",
+        from_date="not-a-date",
+        to_date="2026-06-27",
+    )
+    assert q == 'all:"AI coding agents"'
+
+
+def test_reversed_date_range_omits_submitted_date_filter():
+    q = arxiv._build_search_query(
+        "AI coding agents",
+        from_date="2026-06-27",
+        to_date="2026-06-01",
+    )
+    assert q == 'all:"AI coding agents"'
 
 
 # ---- envelope extraction ----
@@ -242,7 +294,10 @@ def test_zero_result_quoted_query_retries_unquoted_and_finds_results(monkeypatch
     def fake_run(cmd, timeout):
         calls.append(cmd)
         query = cmd[cmd.index("--search-query") + 1]
-        if query == 'all:"AI video generation advances"':
+        if query == (
+            'all:"AI video generation advances" '
+            "AND submittedDate:[202606010000 TO 202606272359]"
+        ):
             return _Proc(0, '{"results":{"entries":[]}}')
         return _Proc(0, '{"results":{"entries":[{"title":"AI video generation advances"}]}}')
 
@@ -250,8 +305,14 @@ def test_zero_result_quoted_query_retries_unquoted_and_finds_results(monkeypatch
     resp = arxiv.search_arxiv("AI video generation advances", "2026-06-01", "2026-06-27")
     assert resp["results"] == [{"title": "AI video generation advances"}]
     assert len(calls) == 2
-    assert 'all:"AI video generation advances"' in calls[0]
-    assert 'all:"AI" AND all:"video" AND all:"generation" AND all:"advances"' in calls[1]
+    assert (
+        'all:"AI video generation advances" '
+        "AND submittedDate:[202606010000 TO 202606272359]"
+    ) in calls[0]
+    assert (
+        'all:"AI" AND all:"video" AND all:"generation" AND all:"advances" '
+        "AND submittedDate:[202606010000 TO 202606272359]"
+    ) in calls[1]
 
 
 def test_zero_result_quoted_query_retry_also_empty_returns_empty(monkeypatch):

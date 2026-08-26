@@ -1555,7 +1555,11 @@ def search_and_transcribe_data_api(
 
     default_attempts = transcript_limit * 3
     attempt_count = min(len(items), max_transcript_candidates or default_attempts)
-    candidates = sorted(items, key=_transcript_candidate_sort_key, reverse=True)[:attempt_count]
+    candidates = sorted(
+        items,
+        key=lambda item: _api_candidate_sort_key(item, api_query, to_date),
+        reverse=True,
+    )[:attempt_count]
     captions_disabled: Set[str] = set()
     transcripts, transcript_summary = fetch_transcripts_batched_until_rate_limited(
         [item["video_id"] for item in candidates],

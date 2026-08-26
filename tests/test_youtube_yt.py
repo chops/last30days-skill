@@ -814,6 +814,94 @@ class TestYouTubeDataApiDiscovery(unittest.TestCase):
         self.assertTrue(summary["rate_limited"])
         self.assertEqual(2, summary["attempted"])
 
+    def test_data_api_transcript_candidates_use_relevance_first_ranking(self):
+        selected = []
+
+        def mock_open(req, *, timeout=None):
+            import urllib.parse
+
+            url = req.full_url
+            parsed = urllib.parse.urlparse(url)
+            if parsed.path.endswith("/search"):
+                return self._Resp({
+                    "items": [
+                        {
+                            "id": {"videoId": "popular"},
+                            "snippet": {
+                                "publishedAt": "2026-08-25T12:00:00Z",
+                                "channelId": "chan-1",
+                                "channelTitle": "General Channel",
+                                "title": "Popular unrelated marketing news",
+                                "description": "broad search discussion",
+                                "liveBroadcastContent": "none",
+                            },
+                        },
+                        {
+                            "id": {"videoId": "relevant"},
+                            "snippet": {
+                                "publishedAt": "2026-08-25T12:00:00Z",
+                                "channelId": "chan-2",
+                                "channelTitle": "AEO Channel",
+                                "title": "Generative engine optimization for AI search",
+                                "description": "answer engine optimization citations",
+                                "liveBroadcastContent": "none",
+                            },
+                        },
+                    ]
+                })
+            if parsed.path.endswith("/videos"):
+                return self._Resp({
+                    "items": [
+                        {
+                            "id": "popular",
+                            "snippet": {
+                                "publishedAt": "2026-08-25T12:00:00Z",
+                                "channelId": "chan-1",
+                                "channelTitle": "General Channel",
+                                "title": "Popular unrelated marketing news",
+                                "description": "broad search discussion",
+                                "liveBroadcastContent": "none",
+                            },
+                            "contentDetails": {"duration": "PT12M"},
+                            "statistics": {"viewCount": "9000000", "likeCount": "1", "commentCount": "1"},
+                        },
+                        {
+                            "id": "relevant",
+                            "snippet": {
+                                "publishedAt": "2026-08-25T12:00:00Z",
+                                "channelId": "chan-2",
+                                "channelTitle": "AEO Channel",
+                                "title": "Generative engine optimization for AI search",
+                                "description": "answer engine optimization citations",
+                                "liveBroadcastContent": "none",
+                            },
+                            "contentDetails": {"duration": "PT12M"},
+                            "statistics": {"viewCount": "100", "likeCount": "1", "commentCount": "1"},
+                        },
+                    ]
+                })
+            raise urllib.error.URLError("unexpected URL")
+
+        def fake_fetch(video_ids, **_kwargs):
+            selected.extend(video_ids)
+            return {}, {"attempted": len(video_ids), "rate_limited": False, "failures": 0}
+
+        with mock.patch("lib.youtube_yt.urllib.request.urlopen", side_effect=mock_open), \
+             mock.patch.object(youtube_yt, "fetch_transcripts_batched_until_rate_limited", side_effect=fake_fetch):
+            youtube_yt.search_and_transcribe_data_api(
+                "answer engine optimization generative engine optimization ai search",
+                "2026-08-24",
+                "2026-08-25",
+                depth="deep",
+                api_key="secret",
+                search_orders="date",
+                video_durations="medium",
+                max_search_calls=1,
+                max_transcript_candidates=1,
+            )
+
+        self.assertEqual(["relevant"], selected)
+
     def test_transcript_limit_zero_skips_fetch(self):
         """When transcript_limit is 0 (quick depth), no transcripts are fetched."""
         items = [self._make_item("vid1", 1000)]

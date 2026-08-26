@@ -931,10 +931,57 @@ class RateLimiter:
             time.sleep(wait)
 
 
+def _float_env(
+    name: str,
+    default: float,
+    *,
+    minimum: float,
+    maximum: float,
+) -> float:
+    raw = os.environ.get(name)
+    if raw is None or raw == "":
+        return default
+
+    try:
+        value = float(raw)
+    except ValueError:
+        return default
+
+    return min(max(value, minimum), maximum)
+
+
+def _int_env(name: str, default: int, *, minimum: int, maximum: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None or raw == "":
+        return default
+
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+
+    return min(max(value, minimum), maximum)
+
+
+def _reddit_keyless_limiter_config() -> tuple[float, int]:
+    rate = _float_env(
+        "LAST30DAYS_REDDIT_KEYLESS_RATE_PER_SEC",
+        1.0,
+        minimum=0.1,
+        maximum=5.0,
+    )
+    burst = _int_env("LAST30DAYS_REDDIT_KEYLESS_BURST", 1, minimum=1, maximum=5)
+    return rate, burst
+
+
 # Shared across all keyless Reddit tiers (RSS, listing, shreddit) so their
-# combined fan-out is throttled as one family. Burst lets the parallel
-# enrichment workers proceed; sustained rate caps the stampede.
-REDDIT_KEYLESS_LIMITER = RateLimiter(rate_per_sec=5.0, burst=5)
+# combined fan-out is throttled as one family. Keep defaults conservative:
+# scheduled harness runs launch multiple collector processes from one IP.
+_REDDIT_KEYLESS_RATE_PER_SEC, _REDDIT_KEYLESS_BURST = _reddit_keyless_limiter_config()
+REDDIT_KEYLESS_LIMITER = RateLimiter(
+    rate_per_sec=_REDDIT_KEYLESS_RATE_PER_SEC,
+    burst=_REDDIT_KEYLESS_BURST,
+)
 
 
 def reddit_keyless_get_text(
@@ -989,4 +1036,5 @@ def get_reddit_json(path: str, timeout: int = DEFAULT_TIMEOUT, retries: int = MA
         "Accept": "application/json",
     }
 
+    REDDIT_KEYLESS_LIMITER.acquire()
     return get(url, headers=headers, timeout=timeout, retries=retries)

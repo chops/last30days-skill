@@ -296,6 +296,45 @@ class TestSourceFetchCap(unittest.TestCase):
             ),
         )
 
+
+class TestYouTubeApiBackfillGating(unittest.TestCase):
+    def _youtube_item(self):
+        item = schema.SourceItem(
+            item_id="yt1",
+            source="youtube",
+            title="Generative engine optimization",
+            body="Generative engine optimization",
+            url="https://www.youtube.com/watch?v=yt1",
+        )
+        item.local_rank_score = 1.0
+        return item
+
+    def test_data_api_backend_skips_legacy_transcript_backfill(self):
+        with patch.object(pipeline.youtube_yt, "backfill_transcripts") as backfill:
+            pipeline._finalize_items_by_source(
+                {"youtube": [self._youtube_item()]},
+                topic="generative engine optimization",
+                config={"_youtube_search_backend": "data-api"},
+                depth="deep",
+                mock=False,
+            )
+
+        backfill.assert_not_called()
+
+    def test_legacy_youtube_backend_still_backfills(self):
+        with patch.object(pipeline.http, "fixture_source_replay", return_value=(False, None)), \
+             patch.object(pipeline.http, "fixture_source_record"), \
+             patch.object(pipeline.youtube_yt, "backfill_transcripts") as backfill:
+            pipeline._finalize_items_by_source(
+                {"youtube": [self._youtube_item()]},
+                topic="generative engine optimization",
+                config={"_youtube_search_backend": "yt-dlp"},
+                depth="deep",
+                mock=False,
+            )
+
+        backfill.assert_called_once()
+
     def test_deep_research_lane_is_isolated_and_does_not_replace_primary(self):
         primary = schema.SubQuery(
             label="primary",

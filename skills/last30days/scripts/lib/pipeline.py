@@ -2998,7 +2998,12 @@ def _finalize_items_by_source(
             "topic": topic,
             "depth": depth,
         }
-        if source == "youtube" and items and not mock:
+        youtube_api_backend = (
+            config
+            and str(config.get("_youtube_search_backend") or "").strip().lower()
+            in {"data-api", "youtube-api", "api"}
+        )
+        if source == "youtube" and items and not mock and not youtube_api_backend:
             # Same budget-at-the-survivors principle as the digg branch
             # below: retrieval-time transcripts go to each search's
             # top-by-views candidates, while final selection ranks by

@@ -440,6 +440,22 @@ class CliV3Tests(unittest.TestCase):
         self.assertEqual(["answer engine optimization"], args.topic)
         self.assertEqual([], extra)
 
+    def test_build_parser_accepts_github_repo_discovery_controls(self):
+        parser = cli.build_parser()
+        args, extra = parser.parse_known_args(
+            [
+                "--github-repos-window", "none",
+                "--github-repos-sort", "stars",
+                "--github-repos-max-search-calls", "4",
+                "answer engine optimization",
+            ]
+        )
+        self.assertEqual("none", args.github_repos_window)
+        self.assertEqual("stars", args.github_repos_sort)
+        self.assertEqual(4, args.github_repos_max_search_calls)
+        self.assertEqual(["answer engine optimization"], args.topic)
+        self.assertEqual([], extra)
+
     def test_research_unknown_flag_fails_before_config_load(self):
         with mock.patch.object(
             cli.env, "get_config", side_effect=AssertionError("config should not load")

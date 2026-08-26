@@ -1,7 +1,8 @@
-"""GitHub Issues/PRs search via the public GitHub Search API.
+"""GitHub search via the public GitHub Search API.
 
 Uses api.github.com/search/issues for issue/PR discovery and
-per-item comment enrichment. Auth via GITHUB_TOKEN env var or
+per-item comment enrichment. Also uses api.github.com/search/repositories
+for repository inventory discovery. Auth via GITHUB_TOKEN env var or
 `gh auth token` subprocess fallback.
 """
 
@@ -22,12 +23,22 @@ from .query import extract_core_subject
 from .relevance import token_overlap_relevance
 
 SEARCH_URL = "https://api.github.com/search/issues"
+REPOSITORY_SEARCH_URL = "https://api.github.com/search/repositories"
 
 DEPTH_LIMITS = {
     "quick": 15,
     "default": 30,
     "deep": 60,
 }
+
+REPOSITORY_DEPTH_LIMITS = {
+    "quick": 20,
+    "default": 30,
+    "deep": 50,
+}
+
+REPOSITORY_WINDOW_MODES = frozenset({"created", "pushed", "none"})
+REPOSITORY_SORTS = frozenset({"best-match", "stars", "forks", "updated"})
 
 ENRICH_LIMITS = {
     "quick": 3,
@@ -166,6 +177,25 @@ def _compute_relevance(
     return round(relevance, 2)
 
 
+def _compute_repo_relevance(
+    query: str,
+    item: Dict[str, Any],
+    rank_index: int,
+) -> float:
+    """Blend API rank, query overlap, and repo adoption signals."""
+    name = str(item.get("name") or "")
+    full_name = str(item.get("full_name") or "")
+    description = str(item.get("description") or "")
+    topics = item.get("topics") if isinstance(item.get("topics"), list) else []
+    searchable = " ".join([name, full_name, description, " ".join(map(str, topics))])
+    rank_score = max(0.3, 1.0 - (rank_index * 0.02))
+    content_score = token_overlap_relevance(query, searchable) if query else 0.5
+    stars = item.get("stargazers_count") or 0
+    forks = item.get("forks_count") or 0
+    adoption_boost = min(0.18, math.log1p(stars) / 45) + min(0.08, math.log1p(forks) / 55)
+    return round(min(1.0, 0.55 * rank_score + 0.45 * content_score + adoption_boost), 2)
+
+
 # GitHub search qualifiers the planner sometimes writes straight into the topic
 # string (e.g. "open source AI stars:>1000 created:>2025-03-20"). They must not
 # reach the query builder in `search_github`: it appends its own
@@ -187,6 +217,11 @@ _QUALIFIER_RE = re.compile(
     re.IGNORECASE,
 )
 
+_REPOSITORY_WINDOW_QUALIFIER_RE = re.compile(
+    r"(?:(?<=[\s,;])|^)(?:created|pushed|updated):(?:[<>]=?)?(?:\"[^\"]*\"|[^\s,;()\[\]]+)[,;]?",
+    re.IGNORECASE,
+)
+
 
 def strip_search_qualifiers(text: str) -> str:
     """Strip GitHub search qualifiers from a topic, leaving plain-language text.
@@ -196,6 +231,133 @@ def strip_search_qualifiers(text: str) -> str:
     term, which would match the entire site.
     """
     return " ".join(_QUALIFIER_RE.sub(" ", text).split())
+
+
+def strip_repository_window_qualifiers(text: str) -> str:
+    """Strip only time-window qualifiers from a repository-search query.
+
+    Repository discovery intentionally preserves useful repo qualifiers such as
+    ``topic:``, ``in:name,description``, ``fork:true``, and ``stars:``. The
+    adapter owns the date window so planner-supplied ``created:``/``pushed:``
+    qualifiers cannot collide with it.
+    """
+    return " ".join(_REPOSITORY_WINDOW_QUALIFIER_RE.sub(" ", text).split())
+
+
+def search_github_repositories(
+    topic: str,
+    from_date: str,
+    to_date: str,
+    depth: str = "default",
+    token: Optional[str] = None,
+    *,
+    window: str = "created",
+    sort: str = "best-match",
+    max_search_calls: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Search GitHub repositories as an inventory source.
+
+    ``window=created`` is the daily discovery posture. ``window=none`` is for
+    baseline inventory sweeps where old but authoritative repositories should
+    remain eligible.
+    """
+    count = REPOSITORY_DEPTH_LIMITS.get(depth, REPOSITORY_DEPTH_LIMITS["default"])
+    core = strip_repository_window_qualifiers((topic or "").strip())
+    if core != (topic or "").strip():
+        _log(f"Stripped repository window qualifiers: '{topic}' -> '{core}'")
+    if not core:
+        _log("Repository topic contained only time-window qualifiers or was empty")
+        return {
+            "items": [],
+            "context": {
+                "core": topic,
+                "from_date": from_date,
+                "to_date": to_date,
+                "count": count,
+                "window": window,
+                "sort": sort,
+            },
+            "error": (
+                f"GitHub repository topic contained only time-window qualifiers "
+                f"or was empty: {topic!r}"
+            ),
+        }
+
+    resolved_token = _resolve_token(token)
+    authed = bool(resolved_token)
+    if not authed:
+        count = min(count, UNAUTH_COUNT_CAP)
+        _log("No GitHub token; using the unauthenticated repository search tier")
+
+    window_mode = window if window in REPOSITORY_WINDOW_MODES else "created"
+    sort_mode = sort if sort in REPOSITORY_SORTS else "best-match"
+    query_parts = [core]
+    if window_mode == "created":
+        query_parts.append(f"created:{from_date}..{to_date}")
+    elif window_mode == "pushed":
+        query_parts.append(f"pushed:{from_date}..{to_date}")
+    final_query = " ".join(query_parts)
+
+    if max_search_calls is not None and int(max_search_calls) <= 0:
+        return {
+            "items": [],
+            "context": {
+                "core": core,
+                "final_query": final_query,
+                "from_date": from_date,
+                "to_date": to_date,
+                "count": count,
+                "window": window_mode,
+                "sort": sort_mode,
+                "search_calls": 0,
+            },
+            "error": "GitHub repository search skipped by max_search_calls=0",
+        }
+
+    _log(
+        f"Searching repositories for '{final_query}' "
+        f"(raw: '{topic}', count={count}, sort={sort_mode})"
+    )
+    params = {
+        "q": final_query,
+        "per_page": str(min(count, 100)),
+    }
+    if sort_mode != "best-match":
+        params["sort"] = sort_mode
+        params["order"] = "desc"
+    url = f"{REPOSITORY_SEARCH_URL}?{urllib.parse.urlencode(params)}"
+    fetch_failures: List[str] = []
+    data = _fetch_json(url, token=resolved_token, timeout=30, failure_out=fetch_failures)
+
+    context = {
+        "core": core,
+        "final_query": final_query,
+        "from_date": from_date,
+        "to_date": to_date,
+        "count": count,
+        "window": window_mode,
+        "sort": sort_mode,
+        "search_calls": 1,
+    }
+    if not data:
+        envelope: Dict[str, Any] = {"items": [], "context": context}
+        if authed and fetch_failures:
+            envelope["error"] = f"GitHub repository search failed: {fetch_failures[-1]}"
+        elif not authed:
+            envelope["error"] = (
+                "GitHub unauthenticated repository search returned no data "
+                "(anon rate limit or unprocessable query; set GITHUB_TOKEN)"
+            )
+        return envelope
+
+    raw_items = data.get("items", [])
+    _log(f"Found {len(raw_items)} repositories")
+    return {
+        "items": raw_items,
+        "context": context,
+        "total_count": data.get("total_count"),
+        "incomplete_results": data.get("incomplete_results"),
+    }
 
 
 def search_github(
@@ -409,6 +571,103 @@ def parse_github_response(response: Dict[str, Any]) -> List[Dict[str, Any]]:
             item for item in items
             if item.get("date") is None or (from_date <= item["date"] <= to_date)
         ]
+
+    items.sort(key=lambda x: x.get("relevance", 0), reverse=True)
+    return items
+
+
+def parse_github_repositories_response(response: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Normalize a repository-search envelope into the skill's item shape."""
+    if not isinstance(response, dict):
+        return []
+    raw_items = response.get("items") or []
+    if not isinstance(raw_items, list):
+        return []
+    context = response.get("context") or {}
+    core = context.get("core") or ""
+    count = context.get("count") or REPOSITORY_DEPTH_LIMITS["default"]
+    from_date = context.get("from_date") or ""
+    to_date = context.get("to_date") or ""
+    window_mode = context.get("window") or "created"
+
+    items: List[Dict[str, Any]] = []
+    seen_ids = set()
+    for i, item in enumerate(raw_items):
+        repo_id = item.get("id")
+        html_url = item.get("html_url") or ""
+        full_name = item.get("full_name") or item.get("name") or ""
+        if repo_id in seen_ids or not html_url or not full_name:
+            continue
+        seen_ids.add(repo_id)
+
+        owner = item.get("owner") if isinstance(item.get("owner"), dict) else {}
+        topics = item.get("topics") if isinstance(item.get("topics"), list) else []
+        description = item.get("description") or ""
+        stars = int(item.get("stargazers_count") or 0)
+        forks = int(item.get("forks_count") or 0)
+        watchers = int(item.get("watchers_count") or 0)
+        open_issues = int(item.get("open_issues_count") or 0)
+        created_date = _parse_date(item.get("created_at"))
+        pushed_date = _parse_date(item.get("pushed_at"))
+        updated_date = _parse_date(item.get("updated_at"))
+        if window_mode == "created":
+            item_date = created_date
+        elif window_mode == "pushed":
+            item_date = pushed_date
+        else:
+            # All-time baseline inventory should not be dropped by the generic
+            # date filter; keep exact dates in metadata instead.
+            item_date = None
+
+        if window_mode in {"created", "pushed"} and from_date and to_date:
+            if item_date and not (from_date <= item_date <= to_date):
+                continue
+
+        metadata = {
+            "repo_id": repo_id,
+            "full_name": full_name,
+            "name": item.get("name") or "",
+            "owner": owner.get("login") or "",
+            "owner_type": owner.get("type") or "",
+            "stars": stars,
+            "forks": forks,
+            "watchers": watchers,
+            "open_issues": open_issues,
+            "language": item.get("language") or "",
+            "license": (item.get("license") or {}).get("spdx_id") if isinstance(item.get("license"), dict) else "",
+            "topics": topics,
+            "created_at": created_date,
+            "updated_at": updated_date,
+            "pushed_at": pushed_date,
+            "fork": bool(item.get("fork")),
+            "archived": bool(item.get("archived")),
+            "github_repo_window": window_mode,
+        }
+        items.append({
+            "id": f"repo:{repo_id}" if repo_id is not None else f"GHR{i + 1}",
+            "title": full_name,
+            "url": html_url,
+            "date": item_date,
+            "author": metadata["owner"],
+            "source": "github_repos",
+            "score": stars,
+            "container": "GitHub repository",
+            "snippet": str(description)[:300],
+            "relevance": _compute_repo_relevance(core, item, i),
+            "why_relevant": (
+                f"GitHub repository: {full_name} "
+                f"({stars} stars, {forks} forks)"
+            ),
+            "engagement": {
+                "stars": stars,
+                "forks": forks,
+                "watchers": watchers,
+                "open_issues": open_issues,
+            },
+            "metadata": metadata,
+        })
+        if len(items) >= count:
+            break
 
     items.sort(key=lambda x: x.get("relevance", 0), reverse=True)
     return items

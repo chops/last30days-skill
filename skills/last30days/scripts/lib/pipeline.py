@@ -107,9 +107,11 @@ SEARCH_ALIAS = {
 # product search. Extra streams would be pure redundancy at one credit each.
 # YouTube also uses the raw topic rather than per-subquery search strings, so
 # extra streams repeat the same searches and transcript fetches.
+# github_repos owns its own query-lens fanout; repeating every planner subquery
+# mostly burns Search API quota for duplicate repo inventory.
 MAX_SOURCE_FETCHES: dict[str, int] = {
     "x": 2, "jobs": 1, "linkedin": 1, "stocktwits": 1, "trustpilot": 1, "amazon": 1,
-    "telegram": 1, "youtube": 1,
+    "telegram": 1, "youtube": 1, "github_repos": 1,
 }
 
 _FAILURE_SPECIFICITY = {
@@ -208,6 +210,7 @@ MOCK_AVAILABLE_SOURCES = [
     "grounding",
     "xiaohongshu",
     "github",
+    "github_repos",
     "perplexity",
     "threads",
     "pinterest",
@@ -279,7 +282,7 @@ def available_sources(
         available.append("stocktwits")
     # GitHub is reachable via the unauthenticated REST tier too, so it is
     # available even without a token/gh CLI (a token only raises rate limits).
-    available.append("github")
+    available.extend(["github", "github_repos"])
     # DripStack is opt-in only (owner decision, #791): a commercial
     # third-party API must never receive default-run traffic. Opt in per run
     # (--search dripstack) or persistently (INCLUDE_SOURCES=dripstack in
@@ -3945,7 +3948,7 @@ def _retry_thin_sources(
     # 30-day windows can legitimately return one or two papers, and arxiv.py
     # already owns its same-topic quoted/unquoted fallback. These thin results
     # are normal success states; never retry them here.
-    _skip = (skip_sources or set()) | {"trustpilot", "perplexity", "arxiv"}
+    _skip = (skip_sources or set()) | {"trustpilot", "perplexity", "arxiv", "github_repos"}
     thin_sources = [
         source
         for source in planned_sources
@@ -4139,6 +4142,7 @@ def _retrieve_stream(*args, **kwargs) -> tuple[list[dict], dict]:
         "techmeme",
         "trustpilot",
         "github",
+        "github_repos",
     }
     if module_backed:
         matched, replayed = http.fixture_source_replay(fixture_request)
@@ -4789,6 +4793,20 @@ def _retrieve_stream_impl(
         # tokenless run. The condition is logged in github.search_github.
         items = github.enrich_with_comments(items, depth=depth, token=token)
         return items, _result_outcome_artifact(source, response)
+    if source == "github_repos":
+        token = github.resolve_token(config.get("GITHUB_TOKEN"))
+        response = github.search_github_repositories(
+            subquery.search_query,
+            from_date,
+            to_date,
+            depth=depth,
+            token=token,
+            window=config.get("_github_repos_window", "created"),
+            sort=config.get("_github_repos_sort", "best-match"),
+            max_search_calls=config.get("_github_repos_max_search_calls"),
+        )
+        items = github.parse_github_repositories_response(response)
+        return items, _result_outcome_artifact(source, response)
     if source == "pinterest":
         result = pinterest.search_pinterest(
             subquery.search_query, from_date, to_date,
@@ -5090,6 +5108,36 @@ def _mock_stream_results(source: str, subquery: schema.SubQuery) -> tuple[list[d
                 "provider": "mock",
                 "relevance": 0.78,
                 "why_relevant": "Mock public job posting",
+            },
+        ],
+        "github_repos": [
+            {
+                "id": "repo:123456",
+                "title": f"example/{slug or 'repo'}",
+                "url": f"https://github.com/example/{slug or 'repo'}",
+                "date": None,
+                "author": "example",
+                "source": "github_repos",
+                "score": 420,
+                "container": "GitHub repository",
+                "snippet": f"Open source repository for {subquery.search_query}.",
+                "engagement": {
+                    "stars": 420,
+                    "forks": 42,
+                    "watchers": 420,
+                    "open_issues": 3,
+                },
+                "metadata": {
+                    "repo_id": 123456,
+                    "full_name": f"example/{slug or 'repo'}",
+                    "owner": "example",
+                    "topics": ["search", "ai"],
+                    "created_at": dates.get_date_range(365)[0],
+                    "pushed_at": dates.get_date_range(2)[0],
+                    "github_repo_window": "none",
+                },
+                "relevance": 0.82,
+                "why_relevant": "Mock GitHub repository",
             },
         ],
     }

@@ -70,6 +70,7 @@ _REGISTERS = {
             "polymarket": 1.50,
             "jobs": 1.30,
             "github": 1.20,
+            "github_repos": 1.20,
             "grounding": 1.10,
         },
     ),
@@ -87,6 +88,7 @@ _REGISTERS = {
         item_budgets={"clusters": 10, "best_takes": 3, "top_comments": 4},
         emphasis_weights={
             "github": 1.60,
+            "github_repos": 1.40,
             "hackernews": 1.35,
             "arxiv": 1.30,
             "grounding": 1.10,

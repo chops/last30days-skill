@@ -280,6 +280,9 @@ class TestSourceFetchCap(unittest.TestCase):
             ),
         )
 
+    def test_github_repos_capped_by_default(self):
+        self.assertEqual(1, pipeline._source_fetch_cap("github_repos", {}))
+
     def test_perplexity_paid_call_cap_cannot_be_raised_by_generic_override(self):
         self.assertEqual(
             1,

@@ -224,6 +224,7 @@ SOURCE_LABELS = {
     "xiaohongshu": "Xiaohongshu",
     "x": "X",
     "github": "GitHub",
+    "github_repos": "GitHub repos",
     "digg": "Digg",
     "arxiv": "arXiv",
     "techmeme": "Techmeme",

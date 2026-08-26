@@ -816,6 +816,24 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--github-user", help="GitHub username for person-mode search (e.g., steipete)")
     parser.add_argument("--github-repo", help="Comma-separated owner/repo for project-mode search (e.g., openclaw/openclaw,paperclipai/paperclip)")
     parser.add_argument(
+        "--github-repos-window",
+        choices=["created", "pushed", "none"],
+        default="created",
+        help="Window posture for github_repos discovery: created, pushed, or none for all-time baseline inventory.",
+    )
+    parser.add_argument(
+        "--github-repos-sort",
+        choices=["best-match", "stars", "forks", "updated"],
+        default="best-match",
+        help="Sort posture for github_repos discovery.",
+    )
+    parser.add_argument(
+        "--github-repos-max-search-calls",
+        dest="github_repos_max_search_calls",
+        type=int,
+        help="Hard cap on GitHub repository search calls for this run.",
+    )
+    parser.add_argument(
         "--trustpilot-domain",
         help=(
             "Trustpilot review-page domain for the topic (e.g., www.thriftbooks.com). "
@@ -3411,6 +3429,12 @@ def _main(
         config["_youtube_video_durations"] = args.youtube_video_durations
     if args.youtube_api_max_search_calls is not None:
         config["_youtube_api_max_search_calls"] = args.youtube_api_max_search_calls
+    if args.github_repos_window:
+        config["_github_repos_window"] = args.github_repos_window
+    if args.github_repos_sort:
+        config["_github_repos_sort"] = args.github_repos_sort
+    if args.github_repos_max_search_calls is not None:
+        config["_github_repos_max_search_calls"] = args.github_repos_max_search_calls
     try:
         x_related = [h.strip() for h in args.x_related.split(",") if h.strip()] if args.x_related else None
         subreddits = [s.strip().removeprefix("r/") for s in args.subreddits.split(",") if s.strip()] if args.subreddits else None

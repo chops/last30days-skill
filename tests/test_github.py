@@ -279,6 +279,140 @@ class TestParseGithubResponse(unittest.TestCase):
         self.assertEqual(github.parse_github_response({}), [])
 
 
+class TestSearchGithubRepositories(unittest.TestCase):
+    def _capturing_fetch(self, captured):
+        def fake_fetch(url, *args, **kwargs):
+            captured.setdefault("urls", []).append(url)
+            return {"total_count": 0, "items": []}
+        return fake_fetch
+
+    def _params(self, url):
+        return urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+
+    def test_created_window_query_preserves_repo_qualifiers(self):
+        captured = {}
+        with patch.object(github, "_resolve_token", return_value="test-token"), \
+                patch.object(github, "_fetch_json", side_effect=self._capturing_fetch(captured)):
+            response = github.search_github_repositories(
+                'topic:generative-engine-optimization created:>2025-01-01',
+                "2026-07-01",
+                "2026-07-31",
+            )
+
+        self.assertEqual(response["context"]["window"], "created")
+        query = self._params(captured["urls"][0])["q"][0]
+        self.assertIn("topic:generative-engine-optimization", query)
+        self.assertIn("created:2026-07-01..2026-07-31", query)
+        self.assertNotIn("created:>2025-01-01", query)
+
+    def test_all_time_stars_query_has_no_window(self):
+        captured = {}
+        with patch.object(github, "_resolve_token", return_value="test-token"), \
+                patch.object(github, "_fetch_json", side_effect=self._capturing_fetch(captured)):
+            response = github.search_github_repositories(
+                '"generative engine optimization" in:name,description fork:true',
+                "2026-07-01",
+                "2026-07-31",
+                window="none",
+                sort="stars",
+                max_search_calls=4,
+            )
+
+        self.assertEqual(response["context"]["window"], "none")
+        query_params = self._params(captured["urls"][0])
+        query = query_params["q"][0]
+        self.assertIn('"generative engine optimization" in:name,description fork:true', query)
+        self.assertNotIn("created:", query)
+        self.assertNotIn("pushed:", query)
+        self.assertEqual(query_params["sort"], ["stars"])
+        self.assertEqual(query_params["order"], ["desc"])
+
+    def test_zero_search_call_cap_skips_fetch(self):
+        with patch.object(github, "_fetch_json") as fetch:
+            response = github.search_github_repositories(
+                "topic:answer-engine-optimization",
+                "2026-07-01",
+                "2026-07-31",
+                max_search_calls=0,
+            )
+        fetch.assert_not_called()
+        self.assertEqual(response["items"], [])
+        self.assertIn("max_search_calls=0", response["error"])
+
+
+class TestParseGithubRepositoriesResponse(unittest.TestCase):
+    RAW_REPO = {
+        "id": 123,
+        "name": "awesome-generative-engine-optimization",
+        "full_name": "amplifying-ai/awesome-generative-engine-optimization",
+        "html_url": "https://github.com/amplifying-ai/awesome-generative-engine-optimization",
+        "description": "Awesome list for generative engine optimization.",
+        "created_at": "2025-05-01T12:00:00Z",
+        "updated_at": "2026-07-25T12:00:00Z",
+        "pushed_at": "2026-07-20T12:00:00Z",
+        "stargazers_count": 1200,
+        "forks_count": 100,
+        "watchers_count": 1200,
+        "open_issues_count": 2,
+        "language": "Markdown",
+        "topics": ["generative-engine-optimization", "seo"],
+        "fork": False,
+        "archived": False,
+        "owner": {"login": "amplifying-ai", "type": "Organization"},
+        "license": {"spdx_id": "MIT"},
+    }
+
+    def test_all_time_inventory_keeps_old_repo_without_item_date(self):
+        envelope = {
+            "items": [self.RAW_REPO],
+            "context": {
+                "core": "topic:generative-engine-optimization",
+                "from_date": "2026-07-01",
+                "to_date": "2026-07-31",
+                "count": 10,
+                "window": "none",
+            },
+        }
+
+        items = github.parse_github_repositories_response(envelope)
+
+        self.assertEqual(len(items), 1)
+        item = items[0]
+        self.assertEqual(item["source"], "github_repos")
+        self.assertEqual(item["id"], "repo:123")
+        self.assertIsNone(item["date"])
+        self.assertEqual(item["metadata"]["created_at"], "2025-05-01")
+        self.assertEqual(item["engagement"]["stars"], 1200)
+        self.assertEqual(item["metadata"]["full_name"], self.RAW_REPO["full_name"])
+
+    def test_created_window_drops_old_repos(self):
+        envelope = {
+            "items": [self.RAW_REPO],
+            "context": {
+                "core": "topic:generative-engine-optimization",
+                "from_date": "2026-07-01",
+                "to_date": "2026-07-31",
+                "count": 10,
+                "window": "created",
+            },
+        }
+
+        self.assertEqual(github.parse_github_repositories_response(envelope), [])
+
+    def test_dedupes_by_numeric_repo_id(self):
+        dup = dict(self.RAW_REPO)
+        dup["full_name"] = "someone/forked-name"
+        envelope = {
+            "items": [self.RAW_REPO, dup],
+            "context": {"core": "generative engine optimization", "count": 10, "window": "none"},
+        }
+
+        items = github.parse_github_repositories_response(envelope)
+
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["metadata"]["full_name"], self.RAW_REPO["full_name"])
+
+
 class TestComputeRelevance(unittest.TestCase):
     def test_basic_relevance(self):
         score = github._compute_relevance("react hooks", "React Hooks Tutorial", 0, 10, 5)

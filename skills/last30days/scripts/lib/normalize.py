@@ -72,6 +72,7 @@ def normalize_source_items(
         "grounding": _normalize_grounding,
         "xiaohongshu": _normalize_grounding,
         "github": _normalize_github,
+        "github_repos": _normalize_github,
         "perplexity": _normalize_grounding,
         "jobs": _normalize_jobs,
         "linkedin": _normalize_linkedin,
@@ -882,6 +883,39 @@ def _normalize_github(
     from_date: str,
     to_date: str,
 ) -> schema.SourceItem:
+    if source == "github_repos":
+        title = str(item.get("title") or "").strip()
+        snippet_text = str(item.get("snippet") or "").strip()
+        metadata = item.get("metadata") or {}
+        body_parts = [
+            title,
+            snippet_text,
+            "Topics: " + ", ".join(metadata.get("topics") or []),
+            "Created: " + str(metadata.get("created_at") or ""),
+            "Pushed: " + str(metadata.get("pushed_at") or ""),
+        ]
+        return _source_item(
+            item_id=str(item.get("id") or f"GHR{index + 1}"),
+            source=source,
+            title=title or f"GitHub repository {index + 1}",
+            body="\n".join(part for part in body_parts if part and not part.endswith(": ")),
+            url=str(item.get("url") or ""),
+            author=str(item.get("author") or "") or None,
+            container=str(item.get("container") or "GitHub repository"),
+            published_at=item.get("date"),
+            date_confidence=_date_confidence(
+                item,
+                from_date,
+                to_date,
+                default="low" if not item.get("date") else "high",
+            ),
+            engagement=item.get("engagement") or {},
+            relevance_hint=item.get("relevance", 0.5),
+            why_relevant=str(item.get("why_relevant") or ""),
+            snippet=snippet_text[:400],
+            metadata=metadata,
+        )
+
     title = str(item.get("title") or "").strip()
     snippet_text = str(item.get("snippet") or "").strip()
     top_comments = item.get("metadata", {}).get("top_comments") or []

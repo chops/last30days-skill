@@ -12,6 +12,7 @@ class TestUnauthAvailability:
         with mock.patch.dict("os.environ", {}, clear=True):
             sources = pipeline.available_sources({})
         assert "github" in sources
+        assert "github_repos" in sources
 
 
 class TestUnauthCap:
@@ -29,3 +30,15 @@ class TestUnauthCap:
             github.search_github("kubernetes", "2026-03-01", "2026-03-31", depth="deep")
         called_url = fetch.call_args.args[0]
         assert "per_page=60" in called_url
+
+    def test_repository_search_unauth_caps_result_count(self):
+        with mock.patch.object(github, "_resolve_token", return_value=None), \
+             mock.patch.object(github, "_fetch_json", return_value={"items": []}) as fetch:
+            github.search_github_repositories(
+                "topic:generative-engine-optimization",
+                "2026-03-01",
+                "2026-03-31",
+                depth="deep",
+            )
+        called_url = fetch.call_args.args[0]
+        assert f"per_page={github.UNAUTH_COUNT_CAP}" in called_url

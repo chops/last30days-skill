@@ -101,7 +101,7 @@ AUDIT_GROUPS = (
 # Sources that need neither credentials nor a CLI: they always serve, so with
 # no run evidence and no probe they are WORKING, not UNVERIFIED.
 KEYLESS_ALWAYS_ON = frozenset(
-    {"reddit", "hackernews", "polymarket", "github", "library"}
+    {"reddit", "hackernews", "polymarket", "github", "github_repos", "library"}
 )
 
 # Fresh-run outcome states -> audit bucket for a tier-ok source. Anything not
@@ -153,6 +153,7 @@ SOURCE_ORDER = (
     "hackernews",
     "polymarket",
     "github",
+    "github_repos",
     "digg",
     "techmeme",
     "arxiv",

@@ -43,6 +43,7 @@ import last30days as cli
 KNOWN_SOURCE_NAMES = {
     "reddit", "x", "youtube", "tiktok", "instagram", "hackernews", "bluesky",
     "truthsocial", "polymarket", "grounding", "xiaohongshu", "github",
+    "github_repos",
     "perplexity", "threads", "pinterest", "digg", "jobs", "linkedin",
     "arxiv", "techmeme", "stocktwits", "trustpilot", "dripstack",
 }
@@ -211,7 +212,7 @@ class DiagnoseShapeCompat(unittest.TestCase):
             self.assertIsInstance(name, str)
             self.assertIn(name, KNOWN_SOURCE_NAMES)
         # Free sources are always present even in a keyless environment.
-        for free in ("reddit", "hackernews", "polymarket", "github"):
+        for free in ("reddit", "hackernews", "polymarket", "github", "github_repos"):
             self.assertIn(free, sources)
 
 

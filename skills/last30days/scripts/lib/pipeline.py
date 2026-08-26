@@ -3936,9 +3936,11 @@ def _retry_thin_sources(
     # trustpilot returns at most ONE item by design, so the "<3 items" rule
     # would re-fetch it after every successful lookup -- bypassing
     # MAX_SOURCE_FETCHES and re-resolving WITHOUT the caller's
-    # --trustpilot-domain (a lookalike-misattribution path). Its thin result
-    # is its normal success state; never retry it here.
-    _skip = (skip_sources or set()) | {"trustpilot", "perplexity"}
+    # --trustpilot-domain (a lookalike-misattribution path). arXiv's bounded
+    # 30-day windows can legitimately return one or two papers, and arxiv.py
+    # already owns its same-topic quoted/unquoted fallback. These thin results
+    # are normal success states; never retry them here.
+    _skip = (skip_sources or set()) | {"trustpilot", "perplexity", "arxiv"}
     thin_sources = [
         source
         for source in planned_sources

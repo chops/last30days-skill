@@ -841,6 +841,56 @@ class TestTrustpilotNeverRetriedAsThin(unittest.TestCase):
         self.assertIn("x", retried)  # other thin sources still retry
 
 
+class TestArxivNeverRetriedAsThin(unittest.TestCase):
+    @patch("lib.pipeline._retrieve_stream")
+    def test_arxiv_excluded_from_thin_source_retry(self, mock_retrieve):
+        """arXiv owns its quoted/unquoted fallback, and one or two papers in a
+        bounded date window is a normal successful result."""
+        mock_retrieve.return_value = ([], {})
+
+        plan = schema.QueryPlan(
+            intent="research",
+            freshness_mode="strict_recent",
+            cluster_mode="story",
+            raw_topic="answer engine optimization generative engine optimization ai search",
+            subqueries=[
+                schema.SubQuery(
+                    label="primary",
+                    search_query="generative engine optimization",
+                    ranking_query="What matters for generative engine optimization?",
+                    sources=["arxiv", "hackernews"],
+                )
+            ],
+            source_weights={"arxiv": 1.0, "hackernews": 1.0},
+        )
+        bundle = schema.RetrievalBundle(
+            items_by_source={
+                "arxiv": [
+                    _make_source_item("arxiv", "arxiv-1", "https://arxiv.org/abs/2608.16824"),
+                    _make_source_item("arxiv", "arxiv-2", "https://arxiv.org/abs/2608.11390"),
+                ],
+            }
+        )
+
+        pipeline._retry_thin_sources(
+            topic="answer engine optimization generative engine optimization ai search",
+            bundle=bundle,
+            plan=plan,
+            config={},
+            depth="default",
+            date_range=("2026-07-26", "2026-08-25"),
+            runtime=_make_runtime("bird"),
+            mock=False,
+            rate_limited_sources=set(),
+            rate_limit_lock=threading.Lock(),
+            settings=pipeline.DEPTH_SETTINGS["default"],
+        )
+
+        retried = [call.kwargs["source"] for call in mock_retrieve.call_args_list]
+        self.assertNotIn("arxiv", retried)
+        self.assertIn("hackernews", retried)
+
+
 def _make_runtime(x_backend="bird"):
     return schema.ProviderRuntime(
         reasoning_provider="mock",

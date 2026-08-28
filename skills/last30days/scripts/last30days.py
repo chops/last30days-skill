@@ -3887,6 +3887,7 @@ def _main(
                 # stale-yt-dlp nudges (#531).
                 "youtube_transcript_fetch_attempts": _yt_fetch_stats["attempts"],
                 "youtube_transcript_fetch_failures": _yt_fetch_stats["failures"],
+                "youtube_transcript_rate_limited": _yt_fetch_stats.get("rate_limited", 0),
                 # Track Instagram returned-zero-items so quality_nudge can detect
                 # the silent-failure case (SC configured but the v2 reels endpoint
                 # 500'd through both the original query and the hashtag retry).

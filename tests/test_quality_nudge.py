@@ -488,6 +488,23 @@ class TestStaleNudgeRequiresActualFetchFailures:
         )
         assert "youtube" in q["core_degraded"]
 
+    def test_rate_limited_failures_do_not_emit_stale_ytdlp_advice(self):
+        q = _compute(
+            ytdlp_installed=True,
+            result_overrides={
+                "youtube_videos_count": 6,
+                "youtube_transcripts_count": 1,
+                "youtube_captions_disabled_count": 0,
+                "youtube_transcript_fetch_attempts": 2,
+                "youtube_transcript_fetch_failures": 1,
+                "youtube_transcript_rate_limited": 1,
+            },
+        )
+
+        assert "youtube" in q["core_degraded"]
+        assert "rate limit" in q["nudge_text"].lower()
+        assert "stale yt-dlp" not in q["nudge_text"].lower()
+
     def test_missing_fetch_stats_preserves_existing_behavior(self):
         # Callers that don't pass fetch stats (or the SC path, which doesn't
         # use the local yt-dlp binary) fall back to the ratio heuristic.

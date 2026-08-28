@@ -65,9 +65,9 @@ class TestYtDlpFlags(unittest.TestCase):
     def setUp(self):
         youtube_yt.reset_search_cache()
 
-    def _fake_result(self, stdout: str = "", returncode: int = 0):
+    def _fake_result(self, stdout: str = "", returncode: int = 0, stderr: str = ""):
         from lib.subproc import SubprocResult
-        return SubprocResult(returncode=returncode, stdout=stdout, stderr="")
+        return SubprocResult(returncode=returncode, stdout=stdout, stderr=stderr)
 
     def test_search_ignores_global_config_and_browser_cookies(self):
         with mock.patch.object(youtube_yt, "is_ytdlp_installed", return_value=True), \
@@ -92,9 +92,9 @@ class TestYtDlpFlags(unittest.TestCase):
 class TestYtDlpSubLangs(unittest.TestCase):
     """Verify LAST30DAYS_YT_SUB_LANGS knob and language-agnostic VTT matching."""
 
-    def _fake_result(self, stdout: str = "", returncode: int = 0):
+    def _fake_result(self, stdout: str = "", returncode: int = 0, stderr: str = ""):
         from lib.subproc import SubprocResult
-        return SubprocResult(returncode=returncode, stdout=stdout, stderr="")
+        return SubprocResult(returncode=returncode, stdout=stdout, stderr=stderr)
 
     def test_default_sub_langs_when_env_unset(self):
         """When LAST30DAYS_YT_SUB_LANGS is not set, the default is en,es,pt."""
@@ -186,6 +186,29 @@ class TestYtDlpSubLangs(unittest.TestCase):
         # Salvage must short-circuit the retry loop: yt-dlp must not be called a
         # second time when a partial VTT is already on disk (locks in the
         # no-retry guarantee against a future salvage-after-retry regression).
+        self.assertEqual(run_mock.call_count, 1)
+
+    def test_rate_limited_transcript_fetch_does_not_retry_same_video(self):
+        """A hard YouTube throttle is terminal for that video.
+
+        Retrying the same 429 only deepens the throttle and reduces the number
+        of distinct videos the batch can inspect before stopping.
+        """
+        with tempfile.TemporaryDirectory() as temp_dir:
+            status: dict = {}
+            with mock.patch.object(youtube_yt, "is_ytdlp_installed", return_value=True), \
+                 mock.patch.object(
+                     youtube_yt.subproc,
+                     "run_with_timeout",
+                     return_value=self._fake_result(
+                         returncode=1,
+                         stderr="ERROR: Unable to download video subtitles for 'en': HTTP Error 429: Too Many Requests",
+                     ),
+                 ) as run_mock:
+                vtt = youtube_yt._fetch_transcript_ytdlp("abc123", temp_dir, status)
+
+        self.assertIsNone(vtt)
+        self.assertIn("429", status["ytdlp_error"])
         self.assertEqual(run_mock.call_count, 1)
 
     def test_vtt_matching_respects_non_default_priority(self):
@@ -813,6 +836,32 @@ class TestYouTubeDataApiDiscovery(unittest.TestCase):
         self.assertNotIn("skipped", results)
         self.assertTrue(summary["rate_limited"])
         self.assertEqual(2, summary["attempted"])
+
+    def test_data_api_fetch_stats_track_rate_limit(self):
+        youtube_yt.reset_transcript_fetch_stats()
+        with mock.patch("lib.youtube_yt.urllib.request.urlopen", side_effect=self._mock_urlopen), \
+             mock.patch.object(
+                 youtube_yt,
+                 "fetch_transcripts_batched_until_rate_limited",
+                 return_value=({}, {"attempted": 2, "rate_limited": True, "failures": 2}),
+             ):
+            youtube_yt.search_and_transcribe_data_api(
+                "answer engine optimization generative engine optimization ai search",
+                "2026-08-24",
+                "2026-08-25",
+                depth="deep",
+                api_key="secret",
+                strict_window=True,
+                search_orders="date",
+                video_durations="medium",
+                max_search_calls=1,
+                max_transcript_candidates=2,
+            )
+
+        self.assertEqual(
+            {"attempts": 2, "failures": 2, "rate_limited": 1},
+            youtube_yt.get_transcript_fetch_stats(),
+        )
 
     def test_data_api_transcript_candidates_use_relevance_first_ranking(self):
         selected = []
@@ -1579,18 +1628,19 @@ class TestYtdlpFastFail(unittest.TestCase):
         sleep_mock.assert_not_called()
         self.assertIn("ytdlp_error", status)
 
-    def test_no_token_retries_with_full_timeout(self):
-        """token absent -> full retry budget and 30s timeout, unchanged."""
+    def test_no_token_does_not_retry_hard_rate_limit(self):
+        """token absent still stops immediately on a hard YouTube throttle."""
         with tempfile.TemporaryDirectory() as temp_dir:
             status = {}
             with mock.patch.object(youtube_yt, "is_ytdlp_installed", return_value=True), \
                  mock.patch.object(youtube_yt.subproc, "run_with_timeout",
                                    return_value=self._transient_fail()) as run_mock, \
-                 mock.patch.object(youtube_yt.time, "sleep"):
+                 mock.patch.object(youtube_yt.time, "sleep") as sleep_mock:
                 vtt = youtube_yt._fetch_transcript_ytdlp("vidG", temp_dir, status, fast_fail=False)
         self.assertIsNone(vtt)
-        self.assertEqual(run_mock.call_count, youtube_yt._TRANSCRIPT_MAX_RETRIES + 1)
+        self.assertEqual(run_mock.call_count, 1)
         self.assertEqual(run_mock.call_args.kwargs.get("timeout"), 30)
+        sleep_mock.assert_not_called()
 
 
 class TestScTranscriptParsing(unittest.TestCase):

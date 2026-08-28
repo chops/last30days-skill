@@ -339,6 +339,7 @@ def _build_nudge_text(
         videos = int(research_results.get("youtube_videos_count") or 0)
         transcripts = int(research_results.get("youtube_transcripts_count") or 0)
         captions_disabled = int(research_results.get("youtube_captions_disabled_count") or 0)
+        rate_limited = int(research_results.get("youtube_transcript_rate_limited") or 0)
         if not has_ytdlp and _youtube_returned_data(research_results):
             install = prescriptions.get("youtube", "ytdlp_missing")
             # Tolerant lookup: alt_cli makes no arity promise, so an entry
@@ -352,6 +353,14 @@ def _build_nudge_text(
                 "installed. Install yt-dlp to enable the free local YouTube lane "
                 f"and reduce reliance on fallback providers: {install.fix_cli} "
                 f"(macOS), {scoop_install} (Windows), or {pip_install}."
+            )
+        elif rate_limited > 0:
+            free_suggestions.append(
+                f"YouTube returned {videos} videos but only {transcripts} transcripts "
+                "captured because transcript fetching hit a YouTube rate limit. "
+                "The source is discovering videos; wait for the throttle window "
+                "to clear or route yt-dlp through a less-throttled network before "
+                "increasing transcript attempts."
             )
         else:
             captions_note = ""

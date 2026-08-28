@@ -47,7 +47,7 @@ TRANSCRIPT_LIMITS = {
 # quality_nudge reads these via last30days.py to suppress the stale-yt-dlp
 # nudge when every attempted fetch actually succeeded. yt-dlp path only: the
 # nudge diagnoses the local binary, not the ScrapeCreators API.
-_TRANSCRIPT_FETCH_STATS = {"attempts": 0, "failures": 0}
+_TRANSCRIPT_FETCH_STATS = {"attempts": 0, "failures": 0, "rate_limited": 0}
 
 
 def get_transcript_fetch_stats() -> Dict[str, int]:
@@ -59,6 +59,7 @@ def reset_transcript_fetch_stats() -> None:
     """Reset cumulative transcript-fetch stats (used by tests)."""
     _TRANSCRIPT_FETCH_STATS["attempts"] = 0
     _TRANSCRIPT_FETCH_STATS["failures"] = 0
+    _TRANSCRIPT_FETCH_STATS["rate_limited"] = 0
 
 # Max words to keep from each transcript
 TRANSCRIPT_MAX_WORDS = 5000
@@ -894,6 +895,9 @@ def _fetch_transcript_ytdlp(
             # Treat as genuine no-captions, not an error worth retrying.
             return None
         last_reason = snippet
+        if classify_run_failure(snippet) == health.RATE_LIMITED:
+            _log(f"yt-dlp transcript rate-limited for {video_id}: {snippet}")
+            break
         if _TRANSIENT_RE.search(stderr) and attempt < attempts - 1:
             _log(f"yt-dlp transcript transient failure for {video_id} "
                  f"(attempt {attempt + 1}/{attempts}): {snippet}")
@@ -1569,6 +1573,8 @@ def search_and_transcribe_data_api(
 
     _TRANSCRIPT_FETCH_STATS["attempts"] += transcript_summary["attempted"]
     _TRANSCRIPT_FETCH_STATS["failures"] += transcript_summary["failures"]
+    if transcript_summary["rate_limited"]:
+        _TRANSCRIPT_FETCH_STATS["rate_limited"] += 1
     for item in items:
         vid = item["video_id"]
         if vid in captions_disabled:

@@ -9,10 +9,17 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from lib import arxiv
 
 
 NOW = datetime(2026, 6, 27, tzinfo=timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def no_arxiv_sleep(monkeypatch):
+    monkeypatch.setattr(arxiv, "_sleep_before_cli", lambda: None)
 
 
 def _entry(title, published, summary="An abstract.", authors=("Ada Lovelace",), abs_url="https://arxiv.org/abs/2606.00001v1"):
@@ -44,8 +51,33 @@ def test_search_query_is_quoted_phrase_relevance_sorted():
     assert query == (
         'all:"AI coding agents" AND submittedDate:[202606010000 TO 202606272359]'
     )
+    assert args[args.index("--rate-limit") + 1] == "0.25"
     assert "--sort-by" in args and "relevance" in args  # NOT submittedDate
     assert args[args.index("--sort-by") + 1] == "relevance"
+
+
+def test_search_controls_can_be_overridden_by_env(monkeypatch):
+    monkeypatch.setenv("LAST30DAYS_ARXIV_SEARCH_TIMEOUT", "180")
+    monkeypatch.setenv("LAST30DAYS_ARXIV_RATE_LIMIT", "0.2")
+    monkeypatch.setenv("LAST30DAYS_ARXIV_REQUEST_INTERVAL_SECONDS", "4.5")
+
+    args = arxiv._build_search_args("AI coding agents", 10)
+
+    assert arxiv._search_timeout() == 180
+    assert arxiv._request_interval_seconds() == 4.5
+    assert args[args.index("--rate-limit") + 1] == "0.2"
+
+
+def test_invalid_search_control_env_uses_defaults(monkeypatch):
+    monkeypatch.setenv("LAST30DAYS_ARXIV_SEARCH_TIMEOUT", "nope")
+    monkeypatch.setenv("LAST30DAYS_ARXIV_RATE_LIMIT", "-1")
+    monkeypatch.setenv("LAST30DAYS_ARXIV_REQUEST_INTERVAL_SECONDS", "0")
+
+    args = arxiv._build_search_args("AI coding agents", 10)
+
+    assert arxiv._search_timeout() == arxiv.DEFAULT_SEARCH_TIMEOUT
+    assert arxiv._request_interval_seconds() == arxiv.DEFAULT_REQUEST_INTERVAL_SECONDS
+    assert args[args.index("--rate-limit") + 1] == f"{arxiv.DEFAULT_RATE_LIMIT:g}"
 
 
 def test_search_query_strips_inner_quotes():
@@ -74,6 +106,8 @@ def test_unquoted_fallback_search_args_conjoin_terms_at_command_boundary():
     )
     assert args == [
         "arxiv-pp-cli",
+        "--rate-limit",
+        "0.25",
         "query",
         "--search-query",
         (
@@ -232,6 +266,22 @@ def test_run_cli_nonzero_exit_returns_error(monkeypatch):
     monkeypatch.setattr(arxiv.subproc, "run_with_timeout", lambda cmd, timeout: _Proc(1, "", "boom\nmore"))
     resp = arxiv.search_arxiv("topic", "2026-06-01", "2026-06-27")
     assert resp["results"] == [] and "boom" in resp["error"]
+
+
+def test_rate_limit_exit_returns_error_without_retry(monkeypatch):
+    monkeypatch.setattr(arxiv, "_is_available", lambda: True)
+    calls = []
+
+    def fake_run(cmd, timeout):
+        calls.append((cmd, timeout))
+        return _Proc(7, "", "Error: GET /api/query returned HTTP 429: Rate exceeded.\n")
+
+    monkeypatch.setattr(arxiv.subproc, "run_with_timeout", fake_run)
+    resp = arxiv.search_arxiv("topic", "2026-06-01", "2026-06-27")
+    assert resp["results"] == []
+    assert "429" in resp["error"]
+    assert calls[0][1] == arxiv.DEFAULT_SEARCH_TIMEOUT
+    assert len(calls) == 1
 
 
 def test_run_cli_bad_json_returns_error(monkeypatch):

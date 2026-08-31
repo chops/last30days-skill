@@ -24,7 +24,9 @@ Default-on safety (two gates, both required):
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -46,7 +48,9 @@ DEPTH_CONFIG = {
 # the genuinely-relevant work from the last few months.
 RECENCY_DAYS = 365
 
-SEARCH_TIMEOUT = 30
+DEFAULT_SEARCH_TIMEOUT = 120
+DEFAULT_RATE_LIMIT = 0.25
+DEFAULT_REQUEST_INTERVAL_SECONDS = 3.25
 
 
 def _log(msg: str) -> None:
@@ -60,6 +64,38 @@ def _is_available() -> bool:
 
 def _today() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _env_positive_float(name: str, default: float) -> float:
+    raw = os.environ.get(name, "")
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        return default
+    if value > 0:
+        return value
+    return default
+
+
+def _search_timeout() -> int:
+    return int(_env_positive_float("LAST30DAYS_ARXIV_SEARCH_TIMEOUT", DEFAULT_SEARCH_TIMEOUT))
+
+
+def _rate_limit() -> float:
+    return _env_positive_float("LAST30DAYS_ARXIV_RATE_LIMIT", DEFAULT_RATE_LIMIT)
+
+
+def _request_interval_seconds() -> float:
+    return _env_positive_float(
+        "LAST30DAYS_ARXIV_REQUEST_INTERVAL_SECONDS",
+        DEFAULT_REQUEST_INTERVAL_SECONDS,
+    )
+
+
+def _sleep_before_cli() -> None:
+    time.sleep(_request_interval_seconds())
 
 
 def _build_date_filter(from_date: str, to_date: str) -> Optional[str]:
@@ -122,6 +158,8 @@ def _build_search_args(
 ) -> List[str]:
     return [
         CLI_BIN,
+        "--rate-limit",
+        f"{_rate_limit():g}",
         "query",
         "--search-query",
         _build_search_query(
@@ -148,6 +186,7 @@ def _run_cli(cmd: List[str], timeout: int) -> Dict[str, Any]:
     if not _is_available():
         return {"results": [], "error": f"{CLI_BIN} not on PATH"}
     try:
+        _sleep_before_cli()
         result = subproc.run_with_timeout(cmd, timeout=timeout)
     except subproc.SubprocTimeout as exc:
         _log(f"Timeout: {exc}")
@@ -245,7 +284,7 @@ def search_arxiv(
     query = cmd[cmd.index("--search-query") + 1]
     _log(f"query '{topic}' (relevance, max={limit})")
     _log(f"search_query={query}")
-    response = _run_cli(cmd, timeout=SEARCH_TIMEOUT)
+    response = _run_cli(cmd, timeout=_search_timeout())
     _log(f"found {len(response.get('results') or [])} entries")
     # Retry a clean zero-result phrase match with individually quoted AND terms.
     # CLI failures, malformed responses, and missing binaries skip the retry.
@@ -260,7 +299,7 @@ def search_arxiv(
         retry_query = retry_cmd[retry_cmd.index("--search-query") + 1]
         _log(f"quoted phrase matched nothing; retrying unquoted for '{topic}'")
         _log(f"search_query={retry_query}")
-        response = _run_cli(retry_cmd, timeout=SEARCH_TIMEOUT)
+        response = _run_cli(retry_cmd, timeout=_search_timeout())
         _log(f"unquoted retry found {len(response.get('results') or [])} entries")
     return response
 

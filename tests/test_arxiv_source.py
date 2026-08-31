@@ -19,7 +19,8 @@ NOW = datetime(2026, 6, 27, tzinfo=timezone.utc)
 
 @pytest.fixture(autouse=True)
 def no_arxiv_sleep(monkeypatch):
-    monkeypatch.setattr(arxiv, "_sleep_before_cli", lambda: None)
+    arxiv._LAST_REQUEST_MONO = None
+    monkeypatch.setattr(arxiv.time, "sleep", lambda _seconds: None)
 
 
 def _entry(title, published, summary="An abstract.", authors=("Ada Lovelace",), abs_url="https://arxiv.org/abs/2606.00001v1"):
@@ -78,6 +79,22 @@ def test_invalid_search_control_env_uses_defaults(monkeypatch):
     assert arxiv._search_timeout() == arxiv.DEFAULT_SEARCH_TIMEOUT
     assert arxiv._request_interval_seconds() == arxiv.DEFAULT_REQUEST_INTERVAL_SECONDS
     assert args[args.index("--rate-limit") + 1] == f"{arxiv.DEFAULT_RATE_LIMIT:g}"
+
+
+def test_sleep_before_cli_only_waits_between_requests(monkeypatch):
+    arxiv._LAST_REQUEST_MONO = None
+    sleeps = []
+    ticks = iter([10.0, 10.0, 11.0, 13.25])
+
+    monkeypatch.setattr(arxiv, "_request_interval_seconds", lambda: 3.25)
+    monkeypatch.setattr(arxiv.time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(arxiv.time, "sleep", lambda seconds: sleeps.append(seconds))
+
+    arxiv._sleep_before_cli()
+    arxiv._sleep_before_cli()
+
+    assert sleeps == [2.25]
+    assert arxiv._LAST_REQUEST_MONO == 13.25
 
 
 def test_search_query_strips_inner_quotes():

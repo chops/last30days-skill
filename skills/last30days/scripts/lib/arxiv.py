@@ -51,6 +51,7 @@ RECENCY_DAYS = 365
 DEFAULT_SEARCH_TIMEOUT = 120
 DEFAULT_RATE_LIMIT = 0.25
 DEFAULT_REQUEST_INTERVAL_SECONDS = 3.25
+_LAST_REQUEST_MONO: Optional[float] = None
 
 
 def _log(msg: str) -> None:
@@ -95,7 +96,17 @@ def _request_interval_seconds() -> float:
 
 
 def _sleep_before_cli() -> None:
-    time.sleep(_request_interval_seconds())
+    global _LAST_REQUEST_MONO
+
+    interval = _request_interval_seconds()
+    now = time.monotonic()
+
+    if _LAST_REQUEST_MONO is not None:
+        elapsed = now - _LAST_REQUEST_MONO
+        if elapsed < interval:
+            time.sleep(interval - elapsed)
+
+    _LAST_REQUEST_MONO = time.monotonic()
 
 
 def _build_date_filter(from_date: str, to_date: str) -> Optional[str]:
